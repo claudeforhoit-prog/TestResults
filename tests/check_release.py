@@ -316,6 +316,29 @@ def main():
         check('이전 결과: 케이스 요약 저장과 찾기', res.get('n') == 1 and res.get('id') == 'CASE-A', str(res) + r5.stderr[-300:])
         check('이전 결과: 비교 기준 케이스 대비 TAT 표', res.get('ref_rows') == 2 and res.get('ref') == 'CASE-A', str(res))
         check('이전 결과: 비교 리포트에 이전 결과 케이스의 지표 통계', len(res.get('cpu') or []) == 2 and res['cpu'][0][2] == '65.20', str(res.get('cpu')))
+        # 지표 데이터 없이 TAT 로그와 phase 로그만 있는 케이스 (BM 등)
+        code6 = ("import json,sys,os,csv,docx\n"
+                 "import pandas as pd\n"
+                 "from perfreport.build import run_csv\n"
+                 "if __name__=='__main__':\n"
+                 "    base=sys.argv[1]; d=os.path.join(base,'data'); os.makedirs(d)\n"
+                 "    t0=pd.Timestamp('2026-01-05 10:00:00')\n"
+                 "    pd.DataFrame([{'hostname':'bm01','Job_code':'bench_sim','job_info':f'bench_sim_{j}_of_4','PSStartTime':f'{t0+pd.Timedelta(seconds=j):%Y-%m-%d_%H:%M:%S}',"
+                 "'PSEndTime':f'{t0+pd.Timedelta(seconds=12000+40*j):%Y-%m-%d_%H:%M:%S}','Job_elapse':12000+39*j} for j in range(1,5)]).to_csv(os.path.join(d,'bm_tat.csv'),index=False)\n"
+                 "    rows=list(csv.DictReader(open('samples/sample_data/phase/sample_phase_times.csv',encoding='utf-8-sig')))\n"
+                 "    with open(os.path.join(d,'bm_phase.csv'),'w',encoding='utf-8-sig',newline='') as f:\n"
+                 "        w=csv.DictWriter(f,fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows([dict(r,Hostname='bm01',JobStart_KST='2026-01-05T10-00-01') for r in rows[:4]])\n"
+                 "    cs=os.path.join(base,'cases.csv'); open(cs,'w',encoding='utf-8-sig').write('케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM\\nBM-1,BM 기준,bm01,2026-01-05 10:00:00,,\\n')\n"
+                 "    rec=run_csv(cs,d,out_dir=os.path.join(base,'out'),log=lambda m:None,workers=1)\n"
+                 "    doc=docx.Document(os.path.join(base,'out','BM-1.docx')); txt=[p.text for p in doc.paragraphs]\n"
+                 "    print(json.dumps({'outs':sorted(os.path.basename(o) for o in rec['outputs']),'nodata':any(x.startswith('지표 데이터: 없음') for x in txt),"
+                 "'tat':any(x=='표. TAT 요약 (s)' for x in txt),'phase':any(x=='4. phase 소요 시간' for x in txt),'samples':any('지표별 표본 수' in x for x in txt)}))\n")
+        r6 = subprocess.run([sys.executable, '-c', code6, os.path.join(tmp, 'bm')], cwd=ROOT, env=env,
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        res = json.loads(r6.stdout.strip().splitlines()[-1]) if r6.returncode == 0 and r6.stdout.strip() else {}
+        check('지표 데이터 없는 케이스: TAT · phase 로그만으로 문서와 HTML 생성', res.get('outs') == ['BM-1.docx', 'cases.html'], str(res) + r6.stderr[-300:])
+        check('지표 데이터 없는 케이스: TAT 요약 · phase 절 수록, 지표 전용 Appendix 제외',
+              res.get('nodata') and res.get('tat') and res.get('phase') and not res.get('samples'), str(res))
         unit_checks(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -65,19 +65,21 @@ def tat_sets(tat_jobs, start, hosts=None):
     return best
 
 
-def detect_end(df, start, refs=None, tat_jobs=None):
+def detect_end(df, start, refs=None, tat_jobs=None, hosts=None):
     """종료 시각 자동 감지. 반환: (종료 시각 또는 None, 설명, {VM: 종료 시각}, TAT 측정 VM 목록).
     1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 10분 안에 시작한 가장 긴 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
       refs(종료 기준 VM)를 주면 그 VM 들만, 없으면 세트 평균 실행 시간이 가장 긴 세트의 50% 이상인 VM 들(짧은 동시 실행 잡의 VM 은 뺀다).
       케이스 종료 = 그 VM 들의 종료 가운데 가장 늦은 시각. VM 마다의 종료 시각도 돌려준다.
     2순위 CPU 사용률: TAT 원장에 기준 VM 의 잡이 없으면 VM 마다 CPU 사용률이 기준값 아래로 10분 이상 이어지기 시작한 분(_cpu_end)."""
     notes, who = [], '케이스 VM'
-    ents = sorted(set(df['entity'].astype(str)))
+    ents = sorted(set(df['entity'].astype(str)) | set(hosts or []))     # hosts: 지표 데이터가 없는 케이스의 잡 기록 호스트
     if refs:
         pick = [e for e in ents if ref_match(e, refs)]
         if pick:
             df = df[df['entity'].isin(pick)]
             ents, who = pick, '종료 기준 VM ' + ', '.join(pick)
+        elif hosts:
+            notes.append(f'종료 기준 VM({"; ".join(refs)})이 잡 기록에 없어 케이스의 모든 호스트로 판단')
         else:
             notes.append(f'종료 기준 VM({"; ".join(refs)})이 데이터에 없어 케이스의 모든 VM 으로 판단')
     names = {e.lower().split('.')[0]: e for e in ents}

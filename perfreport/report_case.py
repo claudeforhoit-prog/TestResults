@@ -342,6 +342,10 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
     in_doc = present if (not by_role or include_unassigned) else [m for m in present if m in roles]
     dur = (case['end'] - case['start']).total_seconds()
     mg = int(case.get('margin_s') or 0)
+    nodata = df.empty                  # 지표 데이터 없이 TAT 로그 · phase 로그만 있는 케이스 (BM 등)
+    if nodata:
+        ents = sorted({h for m in (jobs or {}).get('mains') or [] for h in m['hosts']}
+                      | set((phase or {}).get('hosts') or []) | set(case.get('job_hosts') or []), key=_natural)
     state = {'n': 0, 'order': []}      # order: 문서에 실은 지표 순서 (Appendix 표본 수 표에 쓴다)
 
     # 그래프는 문서를 만들기 전에 모두 맡겨 둔다 (pool 이 있으면 여러 프로세스가 나눠 그린다). 문서에는 아래 순서대로 넣는다.
@@ -422,17 +426,23 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
     ] + ([['VM 별 잡 종료 시각', ' · '.join(f'{vm} {t}' for vm, t in case['vm_ends'].items())]] if case.get('vm_ends') else []) + [
         ['실행 시간', f'{dur:,.0f} s'],
         ['수집 점검', case.get('collection_check', '').split('] ', 1)[-1].split('\n')[0] or '없음'],
-        ['그래프 표시 구간', f'잡 시작 {mg // 60}분 전 ~ 종료 {mg // 60}분 후' if mg else '잡 실행 구간'], ['VM', ', '.join(ents)],
-        ['수집 지표', ' · '.join(f'{c} {len(ms)}종' for c, ms in groups)],
+    ] + ([] if nodata else [['그래프 표시 구간', f'잡 시작 {mg // 60}분 전 ~ 종료 {mg // 60}분 후' if mg else '잡 실행 구간']]) + [
+        ['VM', ', '.join(ents)],
+        ['수집 지표', ' · '.join(f'{c} {len(ms)}종' for c, ms in groups) if not nodata else '없음 (TAT 로그 · phase 로그만 사용)'],
     ]
     if by_role:
         info.append(['지표 역할', R.summary(roles) + (f', 역할 미지정 {len(unassigned)}개'
                      + (' (Appendix A 수록)' if include_unassigned else ' (문서 미수록)') if unassigned else '')])
     table('케이스 정보', ['항목', '값'], info)
-    D._notes(doc, ['그래프 가로축: 잡 시작 시각을 0초로 둔 경과 시간(Elapsed time)',
-                   '그래프 선: VM 1대당 실선 1개, 색으로 구분',
-                   '세로 점선: 잡 시작 · 종료 시각, 점선 바깥은 앞뒤 여유 구간' if mg else '',
-                   '통계 기준: 잡 실행 구간(시작~종료 시각)의 수집값'])
+    if nodata:
+        D._notes(doc, ['지표 데이터: 없음. TAT 로그와 phase 로그의 결과만 수록',
+                       '수록 항목: ' + ', '.join(x for x in ('TAT' if (jobs or {}).get('mains') else '',
+                                                            'phase 소요 시간' if phase else '', 'Appendix 잡 결과 표') if x)])
+    else:
+        D._notes(doc, ['그래프 가로축: 잡 시작 시각을 0초로 둔 경과 시간(Elapsed time)',
+                       '그래프 선: VM 1대당 실선 1개, 색으로 구분',
+                       '세로 점선: 잡 시작 · 종료 시각, 점선 바깥은 앞뒤 여유 구간' if mg else '',
+                       '통계 기준: 잡 실행 구간(시작~종료 시각)의 수집값'])
 
     # 2. 요약 표: 역할 지정이 있으면 핵심 성능 지표, 없으면 기존 서버별 요약 표 순서
     doc.add_heading('2. 요약', level=1)
@@ -457,7 +467,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         cov = next((m for m in present if ' · ' not in m and units_mod._is_coverage(m)), None)
         if cov:
             summary[summary.index(units_mod.THP_COVERAGE)] = cov
-    keys = core or list(dict.fromkeys(filter(None, map(pick, summary)))) or metrics.flat(present)[:6]
+    keys = [] if nodata else (core or list(dict.fromkeys(filter(None, map(pick, summary)))) or metrics.flat(present)[:6])
     head = '핵심 성능 지표' if core else '주요 지표'
     rows = []
     for e in ents:
@@ -468,11 +478,12 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
             r += [analyze.fmt(x['mean'].iloc[0]), analyze.fmt(x[edge].iloc[0])] if len(x) else ['', '']
         rows.append(r)
     # 머리글 두 줄: 윗줄에 지표 이름을 한 번만(평균 칸 위), 아랫줄에 평균 · 최대. 병합 칸은 컨플루언스로 가져올 때 깨질 수 있어 쓰지 않는다
-    table(f'VM별 {head} 평균 · 최대', ['VM'] + [x for m in keys for x in (m, '')], rows,
-          header2=[''] + [x for m in keys for x in ('평균', '최소' if metrics.is_remaining(m) else '최대')])
-    D._notes(doc, ['지표별 평균과 최대를 각각 기재',
-                   '남은 자원 지표(여유 메모리, 잔여 swap): 최대 대신 최솟값 기재',
-                   '미수집 지표: 빈 칸'])
+    if not nodata:
+        table(f'VM별 {head} 평균 · 최대', ['VM'] + [x for m in keys for x in (m, '')], rows,
+              header2=[''] + [x for m in keys for x in ('평균', '최소' if metrics.is_remaining(m) else '최대')])
+        D._notes(doc, ['지표별 평균과 최대를 각각 기재',
+                       '남은 자원 지표(여유 메모리, 잔여 swap): 최대 대신 최솟값 기재',
+                       '미수집 지표: 빈 칸'])
 
     no = 3
     mains = (jobs or {}).get('mains') or []
@@ -567,7 +578,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         picture(_phase_stack(os.path.join(chart_dir, 'phase_stack.png'), ([(f'{ref["name"]} (기준)', rph)] if rph else []) + [(cid, phase)]),
                 '그림. phase별 self 시간 누적' + (' (왼쪽: 비교 기준 케이스)' if rph else ''),
                 ['막대 구성: 실행 순서대로 아래부터 누적',
-                 '시계열 그래프 배경: phase 구간 (교대 음영, 전체의 3% 이상 단계만 이름 표기'
+                 '' if nodata else '시계열 그래프 배경: phase 구간 (교대 음영, 전체의 3% 이상 단계만 이름 표기'
                  + (', 주황 점선은 Load · Compute 경계)' if phase.get('load') else ')')])
 
         def phase_tables():
@@ -671,6 +682,13 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
             fn()
 
     doc.add_heading(f'Appendix {next(letters)}. 데이터 출처', level=1)
+    if nodata:
+        D._notes(doc, ['지표 데이터 파일: 없음',
+                       '사용한 데이터: TAT 로그(잡 TAT 원장)' + (', phase 로그(phase 소요 시간 CSV)' if phase else '')])
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        docx_base.confluence_safe(doc)
+        text = docx_base.text_of(doc)
+        return _save(doc, path, log), state['n'], text
     rows = []
     for cat, ms in metrics.ordered(in_doc):
         for sysname in sorted({systems[m] for m in ms}):

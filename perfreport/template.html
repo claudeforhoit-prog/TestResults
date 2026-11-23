@@ -668,7 +668,7 @@ function draw(keepRange){
   const jcfg = {responsive: true, displaylogo: false, showTips: false, modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d']};
   drawTat(jcfg); drawPhase(jcfg); drawConc(jcfg); drawSets(jcfg);      // 문서와 같은 순서: TAT → phase → 동시 실행 잡
   if (!st.tcs.length) { note('비교할 케이스를 목록에서 선택하십시오.'); document.getElementById('legend').innerHTML = ''; drawStats(); return; }
-  if (!st.metrics.length) { note('지표를 하나 이상 선택하십시오.'); document.getElementById('legend').innerHTML = ''; drawStats(); return; }
+  if (!st.metrics.length) { note(D.metrics.length ? '지표를 하나 이상 선택하십시오.' : '지표 데이터 없음: TAT 로그와 phase 로그의 결과만 표시 (위 잡 결과 그래프)'); document.getElementById('legend').innerHTML = ''; drawStats(); return; }
   const warn = [];
   const all = picked();
   if (!all.length) { note('그릴 선이 없습니다. VM 목록에서 하나 이상 선택하십시오.'); document.getElementById('legend').innerHTML = ''; drawStats(); return; }

@@ -3,6 +3,7 @@
 작업 파일 형식은 samples/job_fc_2vm.yaml 참고.
 """
 import datetime as dt
+import fnmatch
 import glob
 import json
 import os
@@ -235,8 +236,36 @@ def scan_sources(cases_csv, data_dir, log=print, phase_out=None, tat_out=None, u
                 unknown_out.append(f)
             log(f'[건너뜀] {os.path.relpath(f, data_dir)}: 아는 형식이 아님 (리포트에 쓰지 않음, TC 정리에서는 시각 · VM 이름이 있는 줄을 etc 로 저장)')
     if not srcs:
+        if (phase_out or tat_out):                # 지표 파일 없이 잡 TAT 원장 · phase 소요 시간 CSV 만 있는 경우(BM 등): 잡 결과만으로 리포트
+            log('[데이터] 지표 데이터 파일 없음: 잡 TAT 원장 · phase 소요 시간 CSV 만으로 만든다')
+            return cases, profiles, srcs, {}
         raise SystemExit(f'데이터 폴더에서 읽을 수 있는 파일이 없음: {data_dir}')
     return cases, profiles, srcs, file_index(srcs, profiles, log)
+
+
+EMPTY_COLS = ['t', 'entity', 'metric', 'value', 'unit', 'host', 'role', '_role_given', 'source_system', '_src', 'case', 'sec', 'in_run']
+
+
+def empty_frame():
+    """지표 데이터가 없을 때의 빈 값 표. in_run 을 bool 로 둬야 df[df['in_run']] 가 행 선택으로 동작한다."""
+    d = pd.DataFrame({c: pd.Series(dtype='object') for c in EMPTY_COLS})
+    return d.astype({'value': 'float64', 'sec': 'float64', 'in_run': 'bool', 't': 'datetime64[ns]'})
+
+
+def job_hosts(c, tat_jobs, phase_jobs):
+    """지표 데이터가 없는 케이스(잡 결과만): 케이스 호스트 이름 · VM 열에 맞는 잡 기록의 호스트 이름(짧은 이름)."""
+    pats = [p.strip().lower() for p in re.split(r'[;,]', c.get('vms') or '') if p.strip()]
+    hosts = set()
+    for h in [j['host'] for j in tat_jobs or []] + [j['host'] for j in phase_jobs or []]:
+        n = str(h or '').strip().lower().split('.')[0]
+        if not n:
+            continue
+        if pats:
+            if any(fnmatch.fnmatchcase(n, p) or p == n for p in pats):
+                hosts.add(n)
+        elif ingest.named_after_host(n, c.get('host') or ''):
+            hosts.add(n)
+    return sorted(hosts)
 
 
 def list_metrics(cases_csv, data_dir, log=print, analysis=None, to_gb=False, to_gbps=False):
@@ -378,6 +407,7 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
         roles = roles_mod.load(roles)
     margin_s = runwin.MARGIN_S if margin_s is None else margin_s
     tat_jobs = jobs_mod.read_all(tat_files) if tat_files else []
+    phase_jobs = phase_mod.read_all(phase_files) if phase_files else []
     for c in cases:
         c['margin_s'] = margin_s
         if c.get('end_auto'):    # 종료 시각 자동 감지: 잡 시작 후 72시간 또는 같은 호스트 다음 케이스 시작 전까지에서 찾는다
@@ -385,11 +415,14 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
             c['end'] = min([c['start'] + pd.Timedelta(hours=runwin.AUTO_MAX_H)] + nxt)
             probe = dict(c, margin_s=0)
             probe['sources'] = [dict(s) for s in srcs if _file_matches(index[s['path']], probe)]
-            if not probe['sources']:
-                raise SystemExit(f'{c["id"]}: 잡 시작 이후 데이터 파일이 없어 종료 시각을 감지하지 못함')
-            pdf, _, _ = ingest.load_case(probe, profiles)
+            jh = job_hosts(c, tat_jobs, phase_jobs)
+            if not probe['sources'] and not (tat_jobs and jh):
+                raise SystemExit(f'{c["id"]}: 잡 종료 시각 칸에 종료 시각을 입력하십시오. '
+                                 f'종료 시각은 TAT 로그나 CPU 사용률 지표로 찾는데, 이 케이스의 호스트 · VM 에 맞는 TAT 로그와 지표 데이터 파일이 없음'
+                                 + (' (phase 로그는 종료 시각 판정에 쓰지 않음)' if phase_jobs else ''))
+            pdf = ingest.load_case(probe, profiles)[0] if probe['sources'] else empty_frame()
             refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
-            end, why, vm_ends, tat_vms = runwin.detect_end(pdf, c['start'], refs=refs, tat_jobs=tat_jobs)
+            end, why, vm_ends, tat_vms = runwin.detect_end(pdf, c['start'], refs=refs, tat_jobs=tat_jobs, hosts=jh)
             if end is None:
                 raise SystemExit(f'{c["id"]}: 종료 시각 자동 감지 실패 ({why}). 케이스 정보에 잡 종료 시각을 적는다.')
             c['end'], c['end_reason'], c['vm_ends'] = end, why, vm_ends
@@ -406,22 +439,30 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
                     c['tat_vms'] = hs
         c['sources'] = [dict(s) for s in srcs if _file_matches(index[s['path']], c)]
         log(f'[선택] {c["id"]}: 데이터 파일 {len(c["sources"])}/{len(srcs)}개')
-        if not c['sources']:
+        if not c['sources'] and job_hosts(c, tat_jobs, phase_jobs):      # 지표 없이 잡 결과만 있는 케이스(BM 등)
+            c['job_only'] = True
+            log(f'[선택] {c["id"]}: 지표 데이터 없음 · 잡 TAT 원장 · phase 소요 시간 CSV 만으로 만든다 (호스트 {", ".join(job_hosts(c, tat_jobs, phase_jobs))})')
+        elif not c['sources']:
             raise SystemExit(f'{c["id"]}: 데이터 없음: 호스트 이름({c.get("host", "-")})'
                              + (f'·VM({c["vms"]})' if c.get('vms') else '')
                              + f'과 실행 구간({c["start"]} ~ {c["end"]})에 해당하는 데이터 파일이 없다.')
     checks = {}
     for c in cases:              # 수집 끊김 점검 (실행 구간 안): 리포트 · TC 정리 모두 실행
-        c['_loaded'] = _load(c, profiles)                 # 리포트 생성에서 다시 쓴다 (같은 케이스를 두 번 읽지 않는다)
+        c['_loaded'] = (_load(c, profiles) if not c.get('job_only')         # 리포트 생성에서 다시 쓴다 (같은 케이스를 두 번 읽지 않는다)
+                        else (empty_frame(), c['start'], c['end']))
         cdf = c['_loaded'][0]
-        c['_entities'] = sorted(set(cdf['entity'].astype(str)))     # phase 잡을 Hostname 으로 케이스에 연결할 때 쓴다
-        c['collection_issues'], checks[c['id']] = runwin.check_collection(cdf, c)
+        c['_entities'] = sorted(set(cdf['entity'].astype(str)) | set(job_hosts(c, tat_jobs, phase_jobs) if c.get('job_only') else []))   # phase 잡 · TAT 잡 연결용
+        c['collection_issues'], checks[c['id']] = (([], f'[수집 점검 {dt.date.today()}] 지표 데이터 없음 (잡 TAT 원장 · phase 소요 시간 CSV 만)')
+                                                   if c.get('job_only') else runwin.check_collection(cdf, c))
         c['collection_check'] = checks[c['id']]
         log(f'[수집 점검] {c["id"]}: ' + checks[c['id']].replace('\n', ' / '))
     if phase_files:              # phase 소요 시간: 잡 시작 시각(과 Hostname)으로 케이스에 연결
-        phase_mod.assign(cases, phase_mod.read_all(phase_files), log)
+        phase_mod.assign(cases, phase_jobs, log)
     if tat_jobs:                 # 잡 TAT 원장: TAT 측정 잡 · 동시 실행 잡을 기록 내용으로 구분해 케이스에 연결
         jobs_mod.assign(cases, tat_jobs, log)
+    for c in cases:
+        if c.get('job_only') and not c.get('jobs') and not c.get('phase'):
+            raise SystemExit(f'{c["id"]}: 데이터 없음: 지표 데이터 파일이 없고, 잡 TAT 원장 · phase 소요 시간 CSV 에도 이 케이스의 실행 구간에 맞는 잡이 없다.')
     if split_dir:                # TC 별 정리: 원본에서 이 TC 의 VM · 구간(앞뒤 여유 포함) 행만 잘라 종류별 이름으로 저장
         for c in cases:
             runwin.split_case(c, c['sources'], profiles, set(c['_loaded'][0]['entity']), split_dir, data_dir, log,
@@ -501,6 +542,12 @@ def run_job(job, base, log=print):
             if s['profile'] not in profiles:
                 raise SystemExit(f'입력 프로파일 없음: {s["profile"]} (TC {c["id"]})')
         df, start, end = c.pop('_loaded', None) or _load(c, profiles)
+        if df.empty and c.get('job_only'):     # 잡 결과만 있는 케이스: 지표 절 없이 TAT · phase 로 만든다
+            log(f'[읽기] {c["id"]}: 지표 데이터 없음 · 잡 결과(TAT · phase)만 · {c["start"]} ~ {c["end"]}')
+            case_start[c['id']] = start
+            case_meta.append({'id': c['id'], 'label': c.get('label', ''), 'start': start, 'end': end, 'host': c.get('host', ''),
+                              'entities': ', '.join(c.get('_entities') or [])})
+            continue
         if df.empty:
             raise SystemExit(f'{c["id"]}: 데이터 없음: 호스트 이름({c.get("host", "-")})'
                              + (f'·VM({c["vms"]})' if c.get('vms') else '')
@@ -519,7 +566,7 @@ def run_job(job, base, log=print):
                 continue                               # 이 케이스에 쓰이지 않은 파일은 출처 표에 넣지 않는다
             sources.append({'case': c['id'], 'system': profiles[s['profile']].get('source_system', s['profile']),
                             'file': os.path.basename(s['path']), 'n': n})
-    df = pd.concat(frames, ignore_index=True)
+    df = pd.concat(frames, ignore_index=True) if frames else empty_frame()
 
     # 계산 지표(THP Coverage)와 단위 변환(선택): 문서 · HTML 모두 이 표를 쓴다
     n0 = df['metric'].nunique()
