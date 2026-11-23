@@ -261,7 +261,7 @@ def split_case(case, sources, profiles, ents, out_root, base_dir=None, log=print
     keep_row = _decider(hosts, {e.lower() for e in ents})
     parts, dropped, kept = [], 0, set()
     for src in sources:
-        prof = profiles[src['profile']]
+        prof = ingest.resolve(src['path'], profiles[src['profile']])      # 열 이름 자동 인식 CSV 는 이 파일의 열 정보로
         rel = os.path.relpath(src['path'], base_dir) if base_dir else os.path.basename(src['path'])
         if prof['type'] == 'csv_wide':
             df = pd.read_csv(src['path'], dtype=str, keep_default_na=False, encoding=prof.get('encoding', 'utf-8-sig'))

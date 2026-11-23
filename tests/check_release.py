@@ -105,6 +105,22 @@ def unit_checks(tmp):
     import pandas as pd
     from perfreport import jobs, phase, runwin, units, report_case, docx_base
 
+    # 열 이름 자동 인식 CSV: 수집기 로컬 CSV(호스트 열 없음, 파일 이름에 호스트)와 열 이름이 다른 CSV
+    from perfreport import ingest
+    from perfreport.build import load_profiles, APP_DIR
+    profs = load_profiles(os.path.join(APP_DIR, 'profiles', 'inputs'))
+    a1 = os.path.join(tmp, 'ops_metric_bm01_20260105-095000_001.csv')
+    open(a1, 'w', encoding='utf-8').write('Timestamp,EpochSec,IPC_Ratio,THP_Coverage_Pct\n2026-01-05 10:00:00,1767574800,1.1,50\n2026-01-05 10:00:30,1767574830,1.2,51\n')
+    a2 = os.path.join(tmp, 'perf_custom.csv')
+    open(a2, 'w', encoding='utf-8').write('date_time,server,perf cycles\n2026/01/05 10:00:00,bm01,1000\n2026/01/05 10:00:30,bm01,1100\n')
+    d1 = ingest.load_source({'path': a1, 'profile': ingest.detect_profile(a1, profs)}, profs[ingest.detect_profile(a1, profs)])
+    d2 = ingest.load_source({'path': a2, 'profile': ingest.detect_profile(a2, profs)}, profs[ingest.detect_profile(a2, profs)])
+    check('자동 인식 CSV: 파일 이름의 호스트 · EpochSec 제외', set(d1['entity']) == {'bm01'} and sorted(set(d1['metric'])) == ['IPC_Ratio', 'THP_Coverage_Pct'],
+          str(sorted(set(d1['metric']))))
+    check('자동 인식 CSV: 시각 · 대상 열 이름이 다른 파일', set(d2['entity']) == {'bm01'} and list(set(d2['metric'])) == ['perf cycles'] and d2['t'].notna().all())
+    tpl = open(os.path.join(APP_DIR, 'perfreport', 'template.html'), encoding='utf-8').read()
+    check('HTML: 첫 번째 선 대비 차이 열 없음, 차이 기준 기본 비교 안 함', '첫 번째 선' not in tpl and '(비교 안 함)' in tpl)
+
     # phase: 열이 알파벳순이고 VM 이름이 '…Phase-Hostname' 열에 있는 파일(로그 수집 시스템에서 내보낸 형식)
     stages = phase.STAGE_ORDER
     cols = sorted(f'{s}_{k}' for s in stages for k in ('self', 'total'))
@@ -339,6 +355,32 @@ def main():
         check('지표 데이터 없는 케이스: TAT · phase 로그만으로 문서와 HTML 생성', res.get('outs') == ['BM-1.docx', 'cases.html'], str(res) + r6.stderr[-300:])
         check('지표 데이터 없는 케이스: TAT 요약 · phase 절 수록, 지표 전용 Appendix 제외',
               res.get('nodata') and res.get('tat') and res.get('phase') and not res.get('samples'), str(res))
+        # 기준선 대표 케이스: 데이터 경로를 등록한 기준선 (TAT 를 비우면 대표 케이스 TAT, 적으면 적은 값), 비교 리포트 케이스로도 사용
+        code7 = ("import json,sys,os,docx\n"
+                 "from perfreport.build import run_csv\n"
+                 "if __name__=='__main__':\n"
+                 "    base=sys.argv[1]; os.makedirs(base); os.environ['PERFREPORT_DATA']=os.path.join(base,'pd')\n"
+                 "    b1={'name':'BM-1','kind':'BM','tat':'','data':os.path.join(base,'..','bm','data'),'host':'bm01','start':'2026-01-05 10:00:00'}\n"
+                 "    b2={'name':'VM-B','kind':'VM','tat':'13800','data':'samples/sample_data','host':'esx01','start':'2026-01-05 15:00:00','end':'2026-01-05 19:00:00'}\n"
+                 "    spec={'title':'bl cmp','cases':[{'id':'baseline:BM-1','name':'BM'},{'id':'CASE-A','name':'tA'}],'metrics':[{'metric':'TAT'}],'baseline':{'name':'BM-1','value':0,'has_data':True},'word':True,'html':False}\n"
+                 "    L=[]\n"
+                 "    r1=run_csv('samples/sample_cases.csv','samples/sample_data',out_dir=os.path.join(base,'o1'),log=L.append,workers=1,only=['CASE-A','CASE-B'],make_html=False,"
+                 "case_baselines={'CASE-A':dict(b1,value=0),'CASE-B':dict(b2,value=13800)},baselines=[b1,b2],compare=spec)\n"
+                 "    L2=[]\n"
+                 "    run_csv('samples/sample_cases.csv','samples/sample_data',out_dir=os.path.join(base,'o2'),log=L2.append,workers=1,only=['CASE-A'],make_html=False,case_baselines={'CASE-A':dict(b1,value=0)},baselines=[b1])\n"
+                 "    ta=[p.text for p in docx.Document(os.path.join(base,'o1','CASE-A.docx')).paragraphs]\n"
+                 "    tb=docx.Document(os.path.join(base,'o1','CASE-B.docx')); tbt=[p.text for p in tb.paragraphs]\n"
+                 "    hdr=[[c.text for c in t.rows[0].cells] for t in tb.tables]\n"
+                 "    cm=docx.Document(os.path.join(base,'o1','bl cmp.docx')); first=[c.text for c in cm.tables[0].rows[1].cells]\n"
+                 "    print(json.dumps({'a_src':any('대표 케이스 TAT 로그, 잡 4개 평균' in x for x in ta),'a_phase':any(x.startswith('기준선 BM-1: phase 합계') for x in ta),"
+                 "'b_src':any('입력값, 대표 케이스 TAT' in x for x in tbt),'b_metric':['VM','지표','평균','기준선 VM','기준선 평균','차이'] in hdr,"
+                 "'cmp':first[:2],'cached':any('저장한 것 사용' in x for x in L2)}))\n")
+        r7 = subprocess.run([sys.executable, '-c', code7, os.path.join(tmp, 'bl')], cwd=ROOT, env=env,
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        res = json.loads(r7.stdout.strip().splitlines()[-1]) if r7.returncode == 0 and r7.stdout.strip() else {}
+        check('기준선 대표 케이스: TAT 를 비우면 대표 케이스 TAT 로그로 Degradation, phase 막대에 기준선', res.get('a_src') and res.get('a_phase'), str(res) + r7.stderr[-400:])
+        check('기준선 대표 케이스: 적은 TAT 가 먼저, 기준선 대비 지표 표', res.get('b_src') and res.get('b_metric'), str(res))
+        check('기준선 대표 케이스: 비교 리포트 케이스로 사용, 두 번째부터 저장한 요약 사용', res.get('cmp') == ['BM', 'BM-1'] and res.get('cached'), str(res))
         unit_checks(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

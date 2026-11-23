@@ -9,6 +9,7 @@
 import csv
 import fnmatch
 import io
+import os
 import re
 
 import pandas as pd
@@ -190,7 +191,92 @@ def read_kv_text(path, prof):
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=['t', 'entity', 'metric', 'value'])
 
 
-READERS = {'csv_wide': read_csv_wide, 'kv_text': read_kv_text}
+# ── 열 이름 자동 인식 CSV ─────────────────────────────────────────────
+# 아는 형식(프로파일)에 맞지 않는 CSV 는 열 이름과 값을 보고 시각 열 · 대상(VM · 호스트) 열 · 지표 열을 고른다.
+TIME_NAMES = ['time', 'timestamp', 'time stamp', 'datetime', 'date time', 'date', 'localtime', 'local time', 'sample time',
+              'collected at', 'collection time', 'timestamp kst', 'timestamp utc', 'time kst', 'time utc', 'ts']
+ENTITY_NAMES = ['vm', 'vm name', 'vmname', 'virtual machine', 'name', 'hostname', 'host name', 'host', 'server', 'server name',
+                'node', 'node name', 'entity', 'object', 'object name', 'resource', 'resource name', 'machine']
+SKIP_NAMES = {'epochsec', 'epoch sec', 'epoch', 'epoch ms', 'epochms', 'unix time', 'unixtime', 'unix', 'index', 'seq', 'no', 'row'}
+# 수집기 CSV 이름에서 호스트 이름: ops_metric_<호스트>_<YYYYmmdd-HHMMSS>_001.csv (gpu_metric · vmkperf 도 같은 꼴)
+FILE_HOST_RE = re.compile(r'^(?:ops|gpu|vmkperf)_metric_(?P<h>.+?)_\d{8}[-_]\d{6}', re.I)
+
+
+def _looks_time(vals):
+    v = [x for x in vals if str(x).strip()]
+    if not v or all(re.fullmatch(r'[-+]?\d+(\.\d+)?', str(x).strip()) for x in v):
+        return False                     # 숫자만 있는 열(EpochSec 등)은 시각 열로 보지 않는다
+    return parse_time(pd.Series(v)).notna().mean() >= 0.8
+
+
+def _looks_name(vals):
+    v = [str(x).strip() for x in vals if str(x).strip()]
+    return bool(v) and not any(re.fullmatch(r'[-+]?\d+(\.\d+)?', x) for x in v)
+
+
+def file_host(path):
+    """파일 이름에서 대상 이름: 수집기 CSV 꼴이면 그 호스트 이름, 아니면 파일 이름(확장자 · 끝의 날짜 · 번호 제외)."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    m = FILE_HOST_RE.match(stem)
+    if m:
+        return m.group('h')
+    return re.sub(r'([_\-]\d{6,8}([_\-]?\d{4,6})?)?([_\-]\d{1,3})?$', '', stem) or stem
+
+
+def sniff_csv(path, head=None):
+    """열 이름 자동 인식: {'time_column', 'entity_column' 또는 None, 'entity', 'exclude', 'how'} 또는 None(시각 열이 없음).
+    시각 열: 이름 후보(Time · Timestamp …) 가운데 값이 시각인 열, 없으면 값의 80% 이상이 시각인 첫 열.
+    대상 열: 이름 후보(VM · Hostname · Host · Name …) 가운데 값이 글자인 열. 없으면 파일 이름의 호스트 이름.
+    지표: 나머지 열 가운데 숫자가 있는 열 (EpochSec · index 같은 열은 뺀다)."""
+    try:
+        if head is None:
+            with io.open(path, encoding='utf-8-sig', errors='replace') as f:
+                head = [next(f, '') for _ in range(60)]
+        rows = list(csv.reader([h for h in head if h.strip()]))
+    except (OSError, csv.Error):
+        return None
+    if len(rows) < 2 or len(rows[0]) < 2:
+        return None
+    header, body = rows[0], [r for r in rows[1:] if len(r) == len(rows[0])]
+    if not body:
+        return None
+    col = {c: [r[i] for r in body] for i, c in enumerate(header)}
+    norm = {c: _norm_col(c) for c in header}
+    by_name = sorted((c for c in header if norm[c] in TIME_NAMES), key=lambda c: TIME_NAMES.index(norm[c]))
+    tcol = next((c for c in by_name if _looks_time(col[c])), None) or next((c for c in header if _looks_time(col[c])), None)
+    if not tcol:
+        return None
+    ent = sorted((c for c in header if c != tcol and norm[c] in ENTITY_NAMES), key=lambda c: ENTITY_NAMES.index(norm[c]))
+    ecol = next((c for c in ent if _looks_name(col[c])), None)
+    exclude = [c for c in header if norm[c] in SKIP_NAMES]
+    if ecol:
+        how = f'시각 열 {tcol} · 대상 열 {ecol}'
+        return {'time_column': tcol, 'entity_column': ecol, 'entity': None, 'exclude': exclude, 'how': how}
+    e = file_host(path)
+    return {'time_column': tcol, 'entity_column': None, 'entity': e, 'exclude': exclude,
+            'how': f'시각 열 {tcol} · 대상 열 없음, 파일 이름의 {e}'}
+
+
+def resolve(path, prof):
+    """자동 인식 프로파일(type csv_auto)이면 이 파일의 열 정보를 채운 csv_wide 프로파일로 바꾼다."""
+    if prof.get('type') != 'csv_auto':
+        return prof
+    sp = sniff_csv(path) or {}
+    out = dict(prof, type='csv_wide', time_column=sp.get('time_column'), entity_column=sp.get('entity_column'),
+               exclude=list(prof.get('exclude') or []) + sp.get('exclude', []))
+    if sp.get('entity'):
+        out['entity'] = sp['entity']
+    return out
+
+
+def read_csv_auto(path, prof):
+    p = resolve(path, prof)
+    if not p.get('time_column'):
+        return pd.DataFrame(columns=['t', 'entity', 'metric', 'value'])
+    return read_csv_wide(path, p)
+
+
+READERS = {'csv_wide': read_csv_wide, 'kv_text': read_kv_text, 'csv_auto': read_csv_auto}
 _CACHE = {}     # 같은 파일을 여러 케이스가 쓰면 한 번만 읽는다
 
 
@@ -202,7 +288,11 @@ def detect_profile(path, profiles):
     except OSError:
         return None
     header = next(csv.reader([head[0]])) if head and head[0] else []
+    auto = None
     for name, prof in profiles.items():
+        if prof['type'] == 'csv_auto':           # 아는 형식이 하나도 맞지 않을 때만 쓴다
+            auto = name
+            continue
         if prof['type'] == 'csv_wide':
             need = [prof['time_column']] + ([prof['entity_column']] if prof.get('entity_column') else [])
             if all(c in header for c in need):
@@ -211,6 +301,8 @@ def detect_profile(path, profiles):
             key = prof.get('line_contains') or f"{prof['time_key']}:"
             if any(key in line for line in head):
                 return name
+    if auto and path.lower().endswith(('.csv', '.txt')) and sniff_csv(path, head):
+        return auto
     return None
 
 

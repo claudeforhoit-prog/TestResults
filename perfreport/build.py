@@ -15,6 +15,7 @@ import yaml
 
 from . import analyze, charts, ingest, report_case, report_docx, report_html, runwin, units
 from . import summary as summary_mod
+from . import basedata
 from . import jobs as jobs_mod
 from . import phase as phase_mod
 from . import metrics as metrics_mod
@@ -204,37 +205,59 @@ def vm_filter_patterns(text):
     return ';'.join(t if any(ch in t for ch in '*?') else f'*{t}*' for t in toks)
 
 
+def data_paths(data_dir):
+    """데이터 경로: 폴더 하나, 또는 폴더 · 파일 여러 개(';' 로 구분한 글이나 목록)."""
+    items = data_dir if isinstance(data_dir, (list, tuple)) else str(data_dir or '').split(';')
+    return [str(x).strip().strip('"') for x in items if str(x).strip()]
+
+
+def data_files(data_dir):
+    """[(파일, 기준 폴더)]: 폴더는 하위 폴더까지, 파일은 그대로. 기준 폴더는 로그에 짧은 이름을 쓰는 데 쓴다."""
+    out, seen = [], set()
+    for p in data_paths(data_dir):
+        if os.path.isfile(p):
+            items = [(p, os.path.dirname(p) or '.')]
+        else:
+            items = [(os.path.join(r, n), p) for r, _, names in os.walk(p) for n in sorted(names) if n.lower().endswith(DATA_EXT)]
+        for f, root in items:
+            if os.path.abspath(f) not in seen:
+                seen.add(os.path.abspath(f))
+                out.append((f, root))
+    return out
+
+
 def scan_sources(cases_csv, data_dir, log=print, phase_out=None, tat_out=None, unknown_out=None):
     """케이스 정보와 데이터 폴더를 읽어 (케이스 목록, 입력 프로파일, 읽을 수 있는 파일, 파일 색인) 을 돌려준다.
     phase 소요 시간 CSV(phase.py)와 잡 TAT 원장 CSV(jobs.py)는 지표 파일이 아니라 phase_out · tat_out 목록에 넣는다.
     형식을 알 수 없는 파일은 리포트에 쓰지 않고 unknown_out 목록에 넣는다(TC 정리에서 시각 · VM 이름으로 잘라 etc 로 저장)."""
     cases = cases_from_csv(cases_csv)
     profiles = load_profiles(os.path.join(APP_DIR, 'profiles', 'inputs'))
-    files = []
-    for root, _, names in os.walk(data_dir):
-        for n in sorted(names):
-            if n.lower().endswith(DATA_EXT) and os.path.abspath(os.path.join(root, n)) != os.path.abspath(cases_csv):
-                files.append(os.path.join(root, n))
+    files, roots = [], {}
+    for f, root in data_files(data_dir):
+        if os.path.abspath(f) != os.path.abspath(cases_csv):
+            files.append(f)
+            roots[f] = root
     srcs = []
     for f in files:
         if phase_mod.is_phase_csv(f):
             if phase_out is not None:
                 phase_out.append(f)
-            log(f'[데이터] {os.path.relpath(f, data_dir)} → phase 소요 시간 CSV')
+            log(f'[데이터] {os.path.relpath(f, roots[f])} → phase 소요 시간 CSV')
             continue
         if jobs_mod.is_tat_csv(f):
             if tat_out is not None:
                 tat_out.append(f)
-            log(f'[데이터] {os.path.relpath(f, data_dir)} → 잡 TAT 원장 CSV')
+            log(f'[데이터] {os.path.relpath(f, roots[f])} → 잡 TAT 원장 CSV')
             continue
         prof = ingest.detect_profile(f, profiles)
         if prof:
             srcs.append({'profile': prof, 'path': f})
-            log(f'[데이터] {os.path.relpath(f, data_dir)} → {profiles[prof].get("source_system", prof)}')
+            how = ingest.sniff_csv(f)['how'] if profiles[prof]['type'] == 'csv_auto' else ''
+            log(f'[데이터] {os.path.relpath(f, roots[f])} → {profiles[prof].get("source_system", prof)}' + (f' ({how})' if how else ''))
         else:
             if unknown_out is not None:
                 unknown_out.append(f)
-            log(f'[건너뜀] {os.path.relpath(f, data_dir)}: 아는 형식이 아님 (리포트에 쓰지 않음, TC 정리에서는 시각 · VM 이름이 있는 줄을 etc 로 저장)')
+            log(f'[건너뜀] {os.path.relpath(f, roots[f])}: 아는 형식이 아님 (리포트에 쓰지 않음, TC 정리에서는 시각 · VM 이름이 있는 줄을 etc 로 저장)')
     if not srcs:
         if (phase_out or tat_out):                # 지표 파일 없이 잡 TAT 원장 · phase 소요 시간 CSV 만 있는 경우(BM 등): 잡 결과만으로 리포트
             log('[데이터] 지표 데이터 파일 없음: 잡 TAT 원장 · phase 소요 시간 CSV 만으로 만든다')
@@ -332,7 +355,8 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
             split_dir=None, report=True, margin_s=None, roles=None, include_unassigned=True,
             palette=None, chart_width_cm=None, workers=None, selection=None, to_gb=False, to_gbps=False,
             tat_baseline=None, tat_baseline_note='', end_ref_vms='', only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None,
-            make_docs=True, make_html=True, compare=None, prior_dirs=None, case_refs=None, write_summary=True):
+            make_docs=True, make_html=True, compare=None, prior_dirs=None, case_refs=None, write_summary=True,
+            baselines=None, summary_only=False):
     """케이스 정보 CSV + 데이터 폴더 방식. 데이터 폴더의 모든 파일을 읽어 케이스마다 호스트·잡 실행 구간으로 잘라 쓴다.
     roles: 지표 역할 {지표: (역할, 순서)} 또는 역할 파일 경로. 없으면 기본 리포트 양식.
     palette: 케이스 문서 그래프의 색상 팔레트(1부터 센 번호 또는 이름, 기본 1 파랑 계열).
@@ -353,7 +377,10 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
     case_refs: {케이스명: 비교 기준 케이스} 케이스 리포트마다의 비교 기준. 값은 이번 케이스 정보 파일의 케이스명 또는 'prior:<경로>'.
     write_summary: 결과 폴더의 case_summary 에 케이스 요약 파일을 남길지(기본 남김).
     case_baselines: {케이스명: 기준선} 케이스마다의 TAT 기준선. 기준선 = {'name', 'kind'(BM · VM), 'value'(초), 'cond', 'note'}.
-                    없는 케이스는 tat_baseline 을 쓴다."""
+                    없는 케이스는 tat_baseline 을 쓴다. 기준선에 대표 케이스(data · host · start · end · vms, basedata.py)가 있으면
+                    그 요약을 만들어 TAT(적은 값이 없을 때) · phase · 지표 비교에 쓴다.
+    baselines: 등록한 기준선 전부(목록). 비교 리포트 케이스 · 비교 기준 케이스의 'baseline:<이름>' 을 이 목록에서 찾는다.
+    summary_only: 문서 · HTML 없이 케이스 요약만 남긴다 (기준선 대표 케이스 계산용)."""
     from . import __version__
     log(f'[판] 성능 리포트 생성기 v{__version__}')
     phase_files, tat_files, unknown_files = [], [], []
@@ -368,9 +395,61 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
             c['vms'] = vm_filter_patterns(vm_filter)
     all_cases = cases            # 종료 시각 감지는 만들지 않는 케이스의 시작 시각도 경계로 쓴다
     priors = {}
+    base_info = {}               # 기준선 이름 → 대표 케이스 요약 (basedata.ensure)
+    reg = {str(b.get('name')): b for b in (baselines or []) if isinstance(b, dict) and b.get('name')}
+    for b in (case_baselines or {}).values():
+        if b and b.get('name'):
+            reg.setdefault(str(b['name']), b)
+
+    def base_of(name):
+        name = str(name)
+        if name not in base_info:
+            b = reg.get(name)
+            if not b:
+                raise SystemExit(f'기준선 {name} 이 등록되어 있지 않음: 탭 2 기준선을 확인하십시오.')
+            base_info[name] = basedata.ensure(b, log, to_gb=to_gb, to_gbps=to_gbps, end_ref_vms=end_ref_vms) if basedata.has_data(b) else None
+        return base_info[name]
+
+    def base_key(x):             # 'baseline:<이름>' → 대표 케이스 요약 키 'prior:<경로>'
+        if not basedata.is_baseline(x):
+            return x
+        name = x[len(basedata.PREFIX):]
+        info = base_of(name)
+        if not info:
+            raise SystemExit(f'기준선 {name} 에 대표 케이스 데이터가 없어 비교 대상으로 쓸 수 없음: 탭 2 기준선에 데이터 경로 · 호스트 이름 · 잡 시작 시각을 적으십시오.')
+        priors[info['key']] = info['sm']
+        return info['key']
+
+    if compare:
+        compare = dict(compare)
+        cc = []
+        for x in compare.get('cases') or []:
+            if basedata.is_baseline(x['id']):
+                nm = x['id'][len(basedata.PREFIX):]
+                x = dict(x, id=base_key(x['id']), display=x.get('name') or x.get('display') or f'{nm} (기준선)')
+            cc.append(x)
+        compare['cases'] = cc
+        if compare.get('phase_case') and basedata.is_baseline(compare['phase_case']):
+            compare['phase_case'] = base_key(compare['phase_case'])
+        bl = compare.get('baseline')
+        if isinstance(bl, dict) and bl.get('name') and not basedata.typed_tat(bl) and str(bl['name']) in reg:
+            v, src = basedata.resolve_tat(reg[str(bl['name'])], base_of(bl['name']))
+            compare['baseline'] = dict(bl, value=v, src=src) if v else None
+        ms = []
+        for x in compare.get('metrics') or []:
+            bo = x.get('baseline_obj')
+            if isinstance(bo, dict) and bo.get('name') and not basedata.typed_tat(bo) and str(bo['name']) in reg:
+                v, src = basedata.resolve_tat(reg[str(bo['name'])], base_of(bo['name']))
+                x = dict(x, baseline_obj=dict(bo, value=v or 0, src=src))
+            ms.append(x)
+        compare['metrics'] = ms
+    if case_refs:
+        case_refs = {k: base_key(v) if v else v for k, v in case_refs.items()}
     want_prior = [x['id'] for x in (compare or {}).get('cases') or [] if summary_mod.is_prior(x['id'])] \
         + [r for r in (case_refs or {}).values() if summary_mod.is_prior(r)]
     for key in dict.fromkeys(want_prior):
+        if key in priors:
+            continue
         try:
             priors[key] = summary_mod.load(key)
         except (OSError, ValueError) as e:
@@ -465,31 +544,50 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
             raise SystemExit(f'{c["id"]}: 데이터 없음: 지표 데이터 파일이 없고, 잡 TAT 원장 · phase 소요 시간 CSV 에도 이 케이스의 실행 구간에 맞는 잡이 없다.')
     if split_dir:                # TC 별 정리: 원본에서 이 TC 의 VM · 구간(앞뒤 여유 포함) 행만 잘라 종류별 이름으로 저장
         for c in cases:
-            runwin.split_case(c, c['sources'], profiles, set(c['_loaded'][0]['entity']), split_dir, data_dir, log,
+            runwin.split_case(c, c['sources'], profiles, set(c['_loaded'][0]['entity']), split_dir, data_dir if isinstance(data_dir, str) and os.path.isdir(data_dir) else None, log,
                               extra=[('tat', c.get('_job_rows')), ('phase', c.get('_phase_rows'))], unknown=unknown_files)
     if not report:
         return {'cases': [c['id'] for c in cases], 'checks': checks,
                 'windows': {c['id']: [str(c['start']), str(c['end']), bool(c.get('end_auto'))] for c in cases}}
     name = os.path.splitext(os.path.basename(cases_csv))[0]
-    for c in cases:              # 케이스마다의 TAT 기준선 (값이 0 보다 큰 것만)
+    for c in cases:              # 케이스마다의 TAT 기준선: 적은 값, 없으면 기준선 대표 케이스의 TAT
         b = (case_baselines or {}).get(c['id'])
-        try:
-            if b and float(b.get('value') or 0) > 0:
-                c['tat_base'] = dict(b, value=float(b['value']))
-        except (TypeError, ValueError):
-            pass
+        if not b or not b.get('name'):
+            continue
+        info = base_of(b['name']) if basedata.has_data(reg.get(str(b['name'])) or b) else None
+        v, src = basedata.resolve_tat(b, info)
+        if v:
+            c['tat_base'] = dict(b, value=float(v), src=src)
+        if info:
+            c['_base'] = {'name': str(b['name']), 'sm': info['sm'], 'tat': info['tat']}
     job = {'name': name, 'title': title,       # 비우면 HTML 마다 그 그룹의 케이스 이름으로 만든다
            'cases': cases, 'baseline': baseline or cases[0]['id'],
            'analysis': analysis or 'profiles/analysis/default.yaml',
            'roles': roles or {}, 'include_unassigned': include_unassigned,
            'palette': palette_mod.palette_index(palette), 'chart_width_cm': chart_width_cm, 'workers': workers,
            'selection': sel, 'to_gb': bool(to_gb), 'to_gbps': bool(to_gbps),
-           'doc_cases': doc_ids, 'make_html': bool(make_html), 'compare': compare,
-           'priors': priors, 'case_refs': {k: v for k, v in (case_refs or {}).items() if v and k != v}, 'write_summary': write_summary,
+           'doc_cases': [] if summary_only else doc_ids, 'make_html': bool(make_html) and not summary_only, 'compare': compare,
+           'priors': priors, 'base_keys': [i['key'] for i in base_info.values() if i], 'case_refs': {k: v for k, v in (case_refs or {}).items() if v and k != v}, 'write_summary': write_summary,
            'tat_base': ({'value': float(tat_baseline), 'note': (tat_baseline_note or '').strip(), 'name': (tat_baseline_note or '').strip() or '기준선'}
                         if tat_baseline not in (None, '') and float(tat_baseline) > 0 else None),
            'output': out_dir or os.path.join(os.path.dirname(os.path.abspath(cases_csv)), 'out_' + name)}
     return run_job(job, os.path.dirname(os.path.abspath(cases_csv)), log)
+
+
+def _html_baselines(cases, gmetrics):
+    """HTML '차이 기준' 목록에 넣을 기준선: 이 HTML 케이스들이 고른 기준선의 대표 케이스 지표 평균 (HTML 의 지표 이름으로 맞춤)."""
+    out, seen = [], set()
+    for c in cases:
+        b = c.get('_base')
+        if not b or b['name'] in seen:
+            continue
+        seen.add(b['name'])
+        rows = [r for r in (b['sm'].get('stats') or []) if r.get('mean') == r.get('mean')]
+        pick = units.same_metric(list(dict.fromkeys(r['metric'] for r in rows)))
+        stats = [{'metric': gm, 'entity': str(r['entity']), 'mean': float(r['mean'])}
+                 for gm in gmetrics for r in rows if pick(gm) is not None and r['metric'] == pick(gm)]
+        out.append({'name': b['name'], 'stats': stats})
+    return out
 
 
 def versioned_path(path):
@@ -521,7 +619,7 @@ def _build_docs(cases, meta, df, outdir, date, log, roles, include_unassigned, p
                                       df[df['case'] == c['id']], os.path.join(outdir, 'charts', _safe(c['id'])), date, log,
                                       roles=roles, include_unassigned=include_unassigned,
                                       palette=pal, chart_width_cm=width_cm, pool=pool, phase=c.get('phase'),
-                                      jobs=c.get('jobs'), tat_base=c.get('tat_base') or tat_base, ref=c.get('_ref'))
+                                      jobs=c.get('jobs'), tat_base=c.get('tat_base') or tat_base, ref=c.get('_ref'), base=c.get('_base'))
         out.append((dpath, k, text))
         log(f'[문서] {c["id"]}: 그래프 {k}장')
     return out
@@ -682,7 +780,8 @@ def run_job(job, base, log=print):
                'phases': {c['id']: c['phase'] for c in cases if c.get('phase') and c['id'] in ids},
                'jobs': {c['id']: c['jobs'] for c in cases if c.get('jobs') and c['id'] in ids},
                'tat_base': job.get('tat_base'),
-               'tat_bases': {c['id']: c['tat_base'] for c in cases if c['id'] in ids and c.get('tat_base')}}
+               'tat_bases': {c['id']: c['tat_base'] for c in cases if c['id'] in ids and c.get('tat_base')},
+               'baselines': _html_baselines([c for c in cases if c['id'] in ids], gmetrics)}
         hpath = versioned_path(os.path.join(outdir, f'{fname}.html'))
         if os.path.basename(hpath) != f'{fname}.html':
             log(f'[HTML] 같은 이름의 파일이 있어 {os.path.basename(hpath)} 로 저장')
@@ -705,6 +804,7 @@ def run_job(job, base, log=print):
         for x in spec['cases']:                # 이전 결과 케이스: 요약 파일의 시계열 · 통계 · 잡 · phase 를 쓴다
             if summary_mod.is_prior(x['id']) and x['id'] in (job.get('priors') or {}):
                 pc, pm, pdf_, pst = summary_mod.as_case(x['id'], job['priors'][x['id']], x.get('display'))
+                pc['baseline'] = x['id'] in set(job.get('base_keys') or [])
                 ccases.append(pc)
                 cmeta[x['id']] = pm
                 cdf = pd.concat([cdf, pdf_], ignore_index=True)

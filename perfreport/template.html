@@ -140,6 +140,9 @@ td:nth-child(-n+3),th:nth-child(-n+3){text-align:left}
   <div id="setsbox"></div>
   <div id="plots"></div>
   <div class="ptitle">표. 선택한 케이스·VM 의 통계 (원 데이터 전체 구간 기준)</div>
+  <div style="display:flex;gap:8px;align-items:center;margin:4px 0 6px"><span class="sub">차이 기준</span>
+    <select id="diffRef" title="통계 표에 차이 열을 넣을 기준. 비교 안 함이면 차이 열이 없다"></select>
+    <span class="sub" id="diffNote">비교 안 함: 차이 열 없음</span></div>
   <div class="tblwrap"><table id="stats"></table></div>
 </main>
 <script>__PLOTLY__</script>
@@ -714,25 +717,45 @@ function drawLegend(b){
     items.push(`<span><span class="sw" style="border-color:${lineColor(k)}"></span>${s.case} · ${s.entity}</span>`); });
   document.getElementById('legend').innerHTML = items.join('') + `<span>선 ${st.sel.size}/${MAX_LINES}</span><span>${b ? b + '초 구간 평균' : '원 데이터'}</span>`;
 }
+// 차이 기준: '(비교 안 함)'(기본) · 이 HTML 의 케이스 · 등록한 기준선. 고른 기준이 있을 때만 통계 표에 차이 열을 넣는다
+const NO_DIFF = '';
+function diffRefs(){
+  return D.cases.map(c => ({key: 'case:' + c.id, label: `케이스 ${c.id}`, stats: D.stats.filter(s => s.case === c.id)}))
+    .concat((D.baselines || []).map(b => ({key: 'base:' + b.name, label: `기준선 ${b.name}`, stats: b.stats || []})));
+}
+function fillDiffRef(){
+  const el = document.getElementById('diffRef'), cur = el.value;
+  el.innerHTML = `<option value="${NO_DIFF}">(비교 안 함)</option>` + diffRefs().map(r => `<option value="${r.key}">${r.label}</option>`).join('');
+  el.value = diffRefs().some(r => r.key === cur) ? cur : NO_DIFF;
+}
+function refValue(ref, m, s){
+  const rs = ref.stats.filter(x => x.metric === m);
+  const tail = e => { const m = String(e).match(/([A-Za-z]+\d+)$/); return (m ? m[1] : String(e)).toLowerCase(); };
+  return rs.find(x => x.entity === s.entity) || rs.find(x => tail(x.entity) === tail(s.entity))
+    || (rs.length === 1 ? rs[0] : null);      // 같은 VM → 이름 끝(예: vm01)이 같은 VM → 기준에 VM 이 하나뿐이면(BM 등) 그 값
+}
 function drawStats(){
   const order = Object.fromEntries(D.vms.map((v, i) => [vmKey(v), i]));
-  let h = `<tr><th>지표</th><th>케이스</th><th>VM</th><th>호스트</th><th>표본 수</th><th>평균</th><th>p95</th><th>최댓값</th><th>같은 지표 첫 번째 선 대비 평균 차이</th></tr>`;
+  const key = document.getElementById('diffRef').value, ref = diffRefs().find(r => r.key === key) || null;
+  document.getElementById('diffNote').textContent = ref ? `차이: ${ref.label} 의 같은 지표 평균 대비 (같은 VM, 이름 끝이 같은 VM, 기준에 VM 이 하나뿐이면 그 값)` : '비교 안 함: 차이 열 없음';
+  let h = `<tr><th>지표</th><th>케이스</th><th>VM</th><th>호스트</th><th>표본 수</th><th>평균</th><th>p95</th><th>최댓값</th>${ref ? `<th>${ref.label} 대비 평균 차이</th>` : ''}</tr>`;
   st.metrics.forEach(m => {
     const u = unit(m);
     const rows = D.stats.filter(s => s.metric === m && st.tcs.includes(s.case) && st.sel.has(lineKey(s.case, s)));
     rows.sort((a, b) => (D.cases.findIndex(c => c.id === a.case) - D.cases.findIndex(c => c.id === b.case)) || (order[vmKey(a)] - order[vmKey(b)]));
-    const ref = rows[0];
-    const diff = (s, r) => {
-      if (!r || s === r) return '기준';
+    const diff = s => {
+      if (key === 'case:' + s.case) return '기준';
+      const r = refValue(ref, m, s);
+      if (!r) return '기준에 없는 지표 또는 VM';
       const d = s.mean - r.mean;
       if (u === '%') return `${d >= 0 ? '+' : '-'}${fmt(Math.abs(d))}%p`;
       return r.mean ? `${d >= 0 ? '+' : ''}${(d / Math.abs(r.mean) * 100).toFixed(1)}%` : `${d >= 0 ? '+' : '-'}${fmt(Math.abs(d))}`;
     };
     rows.forEach((s, i) => {
-      h += `<tr><td>${i ? '' : ytitleOf(m)}</td><td><span class="sw" style="display:inline-block;vertical-align:middle;margin-right:6px;border-color:${lineColor(lineKey(s.case, s))}"></span>${s.case}</td><td>${s.entity}</td><td>${s.host}</td><td>${s.n}</td><td>${fmt(s.mean)}</td><td>${fmt(s.p95)}</td><td>${fmt(s.max)}</td><td>${diff(s, ref)}</td></tr>`;
+      h += `<tr><td>${i ? '' : ytitleOf(m)}</td><td><span class="sw" style="display:inline-block;vertical-align:middle;margin-right:6px;border-color:${lineColor(lineKey(s.case, s))}"></span>${s.case}</td><td>${s.entity}</td><td>${s.host}</td><td>${s.n}</td><td>${fmt(s.mean)}</td><td>${fmt(s.p95)}</td><td>${fmt(s.max)}</td>${ref ? `<td>${diff(s)}</td>` : ''}</tr>`;
     });
   });
-  document.getElementById('stats').innerHTML = h + `<caption style="caption-side:bottom;text-align:left;color:var(--text-muted);padding-top:6px">비교 기준은 지표마다 표의 첫 번째 선(케이스 순서 → VM 순서). 다른 선을 기준으로 하려면 VM 선택을 바꾼다.</caption>`;
+  document.getElementById('stats').innerHTML = h;
 }
 
 // ── 이벤트 연결 ────────────────────────────────────────────────────
@@ -742,6 +765,7 @@ function seg(id, attr, fn){
   });
 }
 document.getElementById('title').textContent = D.title;
+fillDiffRef(); document.getElementById('diffRef').onchange = drawStats;
 document.getElementById('subtitle').textContent = `작성일 ${D.date} · 케이스 ${D.cases.length}개 · 지표 ${D.metrics.length}개 · 선 하나 = 케이스 + VM (최대 8개)`;
 document.getElementById('tcFilter').oninput = renderTcList;
 document.getElementById('mFilter').oninput = renderMetrics;

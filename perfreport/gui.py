@@ -12,6 +12,7 @@ from . import palette as P
 from . import profiles as PF
 from . import settings as settings_mod
 from . import summary as SM
+from . import basedata as BD
 from . import roles as R
 from .metrics import ROLE_DESC
 
@@ -237,11 +238,11 @@ def apply_style(root):
 
 
 def base_label(b):
-    """기준선 목록에 보이는 글: 이름 · TAT."""
+    """기준선 목록에 보이는 글: 이름 · TAT (적은 값, 없으면 대표 케이스에서 계산)."""
     try:
         return f'{b["name"]} · {float(str(b.get("tat", "")).replace(",", "")):,.2f} s'
     except (TypeError, ValueError):
-        return f'{b["name"]} · TAT 없음'
+        return f'{b["name"]} · ' + ('TAT 대표 케이스에서 계산' if BD.has_data(b) else 'TAT 없음')
 
 
 def edit_cell(tree, iid, col, values=None, on_done=None):
@@ -505,6 +506,8 @@ def build(root):
         bulk_cb.config(values=base_choices())
         cmp_base_cb.config(values=base_choices())
         refresh_cases()
+        if state['cases']:
+            cmp_sync()
 
     # ── 탭 1: 테스트 케이스
     bar = ttk.Frame(tab1)
@@ -637,19 +640,29 @@ def build(root):
         refresh_cases()
         tree.selection_set([i for i in ids if tree.exists(i)])
 
+    def base_ids():
+        """비교 리포트 · 비교 기준 케이스로 고를 수 있는 기준선(대표 케이스 데이터가 있는 것): 'baseline:<이름>'."""
+        return [BD.PREFIX + b_['name'] for b_ in state['baselines'] if BD.has_data(b_)]
+
     def ref_choices():
         """비교 기준 케이스 목록: 비교 안 함 + 이번 파일의 케이스 + 이전 결과 폴더의 케이스(이름 뒤에 결과 날짜)."""
-        return [NO_REF] + [c_['id'] for c_ in state['cases']] + [p_['display'] for p_ in state['priors']]
+        return [NO_REF] + [c_['id'] for c_ in state['cases']] + [p_['display'] for p_ in state['priors']] \
+            + [f'{b_["name"]} (기준선)' for b_ in state['baselines'] if BD.has_data(b_)]
 
     def ref_key(text):
         if not text or text == NO_REF:
             return ''
         p_ = next((x for x in state['priors'] if x['display'] == text), None)
-        return p_['key'] if p_ else text
+        b_ = next((x for x in state['baselines'] if f'{x["name"]} (기준선)' == text), None)
+        return p_['key'] if p_ else (BD.PREFIX + b_['name']) if b_ else text
 
     def ref_text(key):
         if not key:
             return NO_REF
+        if BD.is_baseline(key):
+            nm = key[len(BD.PREFIX):]
+            b_ = base_by_name(nm)
+            return f'{nm} (기준선)' if b_ and BD.has_data(b_) else f'{nm} (기준선, 대표 케이스 데이터 없음)'
         if SM.is_prior(key):
             p_ = next((x for x in state['priors'] if x['key'] == key), None)
             return p_['display'] if p_ else f'(찾을 수 없는 이전 결과: {os.path.splitext(os.path.basename(key))[0]})'
@@ -709,25 +722,33 @@ def build(root):
         bulk_cb.config(values=base_choices())
         cmp_base_cb.config(values=base_choices())
         refresh_cases()
+        if state['cases']:
+            cmp_sync()
 
     pb_base = profile_bar(tab2, 'baselines', '서버마다 하나씩 두고 바꿔 쓴다. 바뀌면 바로 저장',
                           lambda: {'baselines': state['baselines']}, apply_bases, lambda: {'baselines': legacy})
     bbar = ttk.Frame(tab2)
     bbar.pack(fill='x', pady=(0, 8))
-    BCOLS = (('name', '기준선 이름', 180), ('kind', '구분 (BM · VM)', 110), ('cond', '조건', 420), ('tat', 'TAT (s)', 120), ('note', '비고', 260))
+    BCOLS = (('name', '기준선 이름', 130), ('kind', '구분 (BM · VM)', 115), ('tat', 'TAT (s)', 85), ('data', '대표 케이스 데이터 (폴더 · 파일)', 250),
+             ('host', '호스트 이름', 100), ('start', '잡 시작 시각', 140), ('end', '잡 종료 시각', 140), ('vms', 'VM', 70),
+             ('cond', '조건', 150), ('note', '비고', 130))
     btree = ttk.Treeview(tab2, columns=[c_[0] for c_ in BCOLS], show='headings', selectmode='browse', height=12)
     for key, text, w_ in BCOLS:
         btree.heading(key, text=text, anchor='w')
-        btree.column(key, width=w_, anchor='w', stretch=key in ('cond', 'note'))
+        btree.column(key, width=w_, anchor='w', stretch=key in ('data', 'cond', 'note'))
     btree.pack(fill='both', expand=True)
-    ttk.Label(tab2, text='칸을 두 번 눌러 고친다. 바뀌면 바로 저장된다. 탭 1 의 기준선 목록에 이름과 TAT 가 나오고, 리포트에 '
-                         'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100 을 적는다. 기준선은 BM 의 TAT 일 수도, 다른 VM 의 TAT 일 수도 있다.',
+    ttk.Label(tab2, text='칸을 두 번 눌러 고친다. 바뀌면 바로 저장된다. 탭 1 에서 케이스마다 기준선을 고르면 리포트에 '
+                         'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100 을 적는다.\n'
+                         'TAT (s): 직접 정한 값(예: 여러 번 측정한 평균). 비우면 대표 케이스의 TAT 로그에서 계산한다.\n'
+                         '대표 케이스: 기준선 지표 · phase 를 비교할 케이스. 데이터 경로(폴더 · 파일), 호스트 이름, 잡 시작 시각을 적는다. '
+                         '잡 종료 시각을 비우면 자동 감지, VM 을 비우면 호스트의 VM 전부. 지표 파일 없이 TAT 로그 · phase 로그만 있어도 된다(BM). '
+                         '대표 케이스가 있으면 케이스 문서에 기준선 대비 지표 표와 기준선 phase 막대가 들어가고, 비교 리포트 케이스와 HTML 차이 기준으로 고를 수 있다.',
               style='Hint.TLabel', wraplength=1150, justify='left').pack(anchor='w', pady=(6, 0))
 
     def refresh_bases(select=None):
         btree.delete(*btree.get_children())
         for i, b in enumerate(state['baselines']):
-            btree.insert('', 'end', iid=str(i), values=(b['name'], b.get('kind', ''), b.get('cond', ''), b.get('tat', ''), b.get('note', '')))
+            btree.insert('', 'end', iid=str(i), values=tuple(b.get(k_, '') for k_, _, _ in BCOLS))
         if select is not None and btree.exists(str(select)):
             btree.selection_set(str(select))
 
@@ -752,6 +773,13 @@ def build(root):
             except ValueError:
                 messagebox.showwarning('기준선', 'TAT 는 0 보다 큰 숫자(초)로 적으십시오. 예: 21721.65')
                 return
+        if key in ('start', 'end') and val:
+            try:
+                import pandas as pd_
+                val = f'{pd_.Timestamp(val):%Y-%m-%d %H:%M:%S}'
+            except (ValueError, TypeError):
+                messagebox.showwarning('기준선', f'{"잡 시작 시각" if key == "start" else "잡 종료 시각"} 은 날짜와 시각으로 적으십시오. 예: 2026-01-05 10:00:00')
+                return
         b[key] = val
         refresh_bases(iid)
         save_baselines()
@@ -766,7 +794,8 @@ def build(root):
         n = 1
         while base_by_name(f'기준선{n}'):
             n += 1
-        state['baselines'].append({'name': f'기준선{n}', 'kind': 'BM', 'cond': '', 'tat': '', 'note': ''})
+        state['baselines'].append({'name': f'기준선{n}', 'kind': 'BM', 'cond': '', 'tat': '', 'note': '',
+                                   'data': '', 'host': '', 'start': '', 'end': '', 'vms': ''})
         refresh_bases(len(state['baselines']) - 1)
         save_baselines()
 
@@ -798,6 +827,34 @@ def build(root):
     ttk.Button(bbar, text='삭제', command=base_del).pack(side='left', padx=(8, 0))
     ttk.Button(bbar, text='위로', command=lambda: base_move(-1)).pack(side='left', padx=(4, 0))
     ttk.Button(bbar, text='아래로', command=lambda: base_move(1)).pack(side='left', padx=(4, 0))
+
+    def base_data(kind):
+        """고른 기준선의 대표 케이스 데이터 경로: 폴더 지정 · 파일 추가 · 비우기. 여러 개는 ; 로 이어 저장한다."""
+        sel = btree.selection()
+        if not sel:
+            messagebox.showinfo('기준선', '표에서 기준선을 먼저 고르십시오.')
+            return
+        b = state['baselines'][int(sel[0])]
+        if kind == 'dir':
+            d = filedialog.askdirectory(title=f'기준선 {b["name"]} 대표 케이스 데이터 폴더')
+            if not d:
+                return
+            b['data'] = d
+        elif kind == 'files':
+            fs = filedialog.askopenfilenames(title=f'기준선 {b["name"]} 대표 케이스 데이터 파일 (TAT 로그 · phase 로그 · 지표 파일)',
+                                             filetypes=[('데이터 파일', '*.csv *.log *.txt'), ('모든 파일', '*.*')])
+            if not fs:
+                return
+            have = [x.strip() for x in str(b.get('data') or '').split(';') if x.strip()]
+            b['data'] = ';'.join(dict.fromkeys(have + list(fs)))
+        else:
+            b['data'] = ''
+        refresh_bases(sel[0])
+        save_baselines()
+
+    ttk.Button(bbar, text='데이터 폴더 지정…', style='Purple.TButton', command=lambda: base_data('dir')).pack(side='left', padx=(16, 0))
+    ttk.Button(bbar, text='데이터 파일 추가…', style='Purple.TButton', command=lambda: base_data('files')).pack(side='left', padx=(4, 0))
+    ttk.Button(bbar, text='데이터 경로 비우기', command=lambda: base_data('clear')).pack(side='left', padx=(4, 0))
 
     # ── 탭 3: 케이스 리포트 옵션
     t3 = ttk.Frame(tab3)                   # 묶음 줄(pack) 아래에 옵션 칸(grid)
@@ -1032,7 +1089,7 @@ def build(root):
         hold['cmp'] = True
         try:
             old = settings_mod.load().get('compare_state', {}).get(cmp_key(), {})
-            have = [c_['id'] for c_ in state['cases']] + [p_['key'] for p_ in state['priors']]
+            have = [c_['id'] for c_ in state['cases']] + [p_['key'] for p_ in state['priors']] + base_ids()
             prev_rows = state['cmp_rows'] if state['cmp_rows'] and state.get('cmp_for') == cmp_key() else old.get('rows', [])
             rows = [dict(r) for r in prev_rows if isinstance(r, dict) and r.get('id') in set(have)]
             known = {r['id'] for r in rows}
@@ -1292,7 +1349,7 @@ def build(root):
         x = {k: v_ for k, v_ in it.items() if k != 'on'}
         if x.get('metric') == CMP.SUMMARY and x.get('baseline'):
             b = base_by_name(x['baseline'])
-            x['baseline_obj'] = {'name': b['name'], 'value': str(b.get('tat', '')).replace(',', '') or 0} if b else None
+            x['baseline_obj'] = {'name': b['name'], 'value': str(b.get('tat', '')).replace(',', '') or 0, 'has_data': BD.has_data(b)} if b else None
         return x
 
     def cmp_spec():
@@ -1301,7 +1358,7 @@ def build(root):
                 'cases': [{'id': r['id'], 'name': r['name'], 'palette': r['palette'], 'display': ref_text(r['id'])} for r in cmp_selected()],
                 'metrics': [summary_spec(it) for it in state['cmp_metrics'] if it.get('on', True)],
                 'baseline': ({'name': b['name'], 'kind': b.get('kind', ''), 'cond': b.get('cond', ''), 'note': b.get('note', ''),
-                              'value': str(b.get('tat', '')).replace(',', '') or 0} if b else None),
+                              'value': str(b.get('tat', '')).replace(',', '') or 0, 'has_data': BD.has_data(b)} if b else None),
                 'phase_bg': cmp_phase.get(), 'phase_case': cmp_pcase.get(), 'word': cmp_word.get(), 'html': cmp_html.get()}
 
     ctree.bind('<Button-1>', ctree_click)
@@ -1436,8 +1493,10 @@ def build(root):
                 b = base_by_name(name)
                 if name and not b:
                     miss.append(f'[탭 1 테스트 케이스] {cid}: 기준선 "{name}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 기준선을 다시 고르십시오.')
-                elif b and not str(b.get('tat', '')).strip():
-                    miss.append(f'[탭 2 기준선] 기준선 {b["name"]} 의 TAT 가 비어 있습니다. ({cid} 에서 사용)')
+                elif b and BD.problems(b):
+                    miss.append(f'[탭 2 기준선] 기준선 {b["name"]}: ' + ' '.join(BD.problems(b)) + f' ({cid} 에서 사용)')
+                elif b and not str(b.get('tat', '')).strip() and not BD.has_data(b):
+                    miss.append(f'[탭 2 기준선] 기준선 {b["name"]} 의 TAT 또는 대표 케이스 데이터(데이터 경로 · 호스트 이름 · 잡 시작 시각)를 적으십시오. ({cid} 에서 사용)')
                 elif not b:
                     warn.append(f'{cid}: 기준선 없음 (Degradation 을 적지 않음)')
         refs = {}
@@ -1445,15 +1504,15 @@ def build(root):
             k = state['rows'][cid].get('ref', '')
             if not k:
                 continue
-            if (SM.is_prior(k) and not any(p_['key'] == k for p_ in state['priors'])) or (not SM.is_prior(k) and k not in state['rows']):
+            if (SM.is_prior(k) and not any(p_['key'] == k for p_ in state['priors'])) or (BD.is_baseline(k) and k not in base_ids()) \
+                    or (not SM.is_prior(k) and not BD.is_baseline(k) and k not in state['rows']):
                 miss.append(f'[탭 1 테스트 케이스] {cid}: 비교 기준 케이스 {ref_text(k)} 를 찾을 수 없습니다. 이전 결과 폴더를 확인하거나 다시 고르십시오.')
             else:
                 refs[cid] = k
         for c_ in state['cases']:
             b = base_by_name(state['rows'][c_['id']].get('base', ''))
-            if b and str(b.get('tat', '')).strip():
-                bases[c_['id']] = {'name': b['name'], 'kind': b.get('kind', ''), 'cond': b.get('cond', ''), 'note': b.get('note', ''),
-                                   'value': float(str(b['tat']).replace(',', ''))}
+            if b and (str(b.get('tat', '')).strip() or BD.has_data(b)):
+                bases[c_['id']] = dict(b, value=BD.typed_tat(b) or 0)
         spec = None
         if do_cmp:
             spec = cmp_spec()
@@ -1462,9 +1521,9 @@ def build(root):
             for x in spec['metrics']:
                 if x.get('metric') == CMP.SUMMARY and x.get('baseline') and not x.get('baseline_obj'):
                     miss.append(f'[탭 4 비교 리포트] 요약 표의 기준선 "{x["baseline"]}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 요약 표 설정에서 다시 고르십시오.')
-                elif x.get('baseline_obj') and not float(x['baseline_obj']['value'] or 0):
+                elif x.get('baseline_obj') and not float(x['baseline_obj']['value'] or 0) and not x['baseline_obj'].get('has_data'):
                     miss.append(f'[탭 2 기준선] 기준선 {x["baseline"]} 의 TAT 가 비어 있습니다. (요약 표에서 사용)')
-            miss += ['[탭 4 비교 리포트] ' + m for m in CMP.validate(spec, ([c_['id'] for c_ in state['cases']] + [p_['key'] for p_ in state['priors']])
+            miss += ['[탭 4 비교 리포트] ' + m for m in CMP.validate(spec, ([c_['id'] for c_ in state['cases']] + [p_['key'] for p_ in state['priors']] + base_ids())
                                                                     if state['cases'] else None)]
             if not spec['title']:
                 spec['title'] = os.path.splitext(os.path.basename(v['cases'].get()))[0] + ' 비교'
@@ -1482,7 +1541,8 @@ def build(root):
                   case_vms={c_['id']: state['rows'][c_['id']]['vms'] for c_ in state['cases']      # 화면에서 고친 케이스만 (그대로면 파일의 VM 열 규칙)
                             if state['rows'][c_['id']]['vms'] and state['rows'][c_['id']]['vms'] != (c_.get('vms') or '')},
                   vm_filter=vm_inc.get().strip() or None, make_docs=do_case, make_html=html_var.get(), compare=spec,
-                  case_refs=refs, prior_dirs=[x.strip() for x in v['prev'].get().split(';') if x.strip()])
+                  case_refs=refs, prior_dirs=[x.strip() for x in v['prev'].get().split(';') if x.strip()],
+                  baselines=[dict(b_) for b_ in state['baselines']])
         return kw, [], warn
 
     def run_args():

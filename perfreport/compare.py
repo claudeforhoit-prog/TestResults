@@ -111,7 +111,7 @@ def validate(spec, known_cases=None):
     if not (spec.get('word') or spec.get('html')):
         out.append('출력(Word, HTML)을 하나 이상 체크하십시오.')
     b = spec.get('baseline')
-    if b is not None:
+    if b is not None and not b.get('has_data'):          # 대표 케이스 데이터가 있는 기준선은 TAT 를 그 데이터에서 계산한다
         try:
             if float(b.get('value') or 0) <= 0:
                 raise ValueError
@@ -335,7 +335,8 @@ def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=No
                    ('phase: phase 로그 기준, 잡별 단계 합계' + (' · Load = init 단계 끝까지 누적, Compute = 합계 − Load' if it.get('phase_split') else '')
                     if any(c_[0] == 'phase 합계 (s)' for c_ in cols) else ''),
                    ('지표: 잡 실행 구간의 VM 별 통계' if any(c_[0] not in secs for c_ in cols) else ''),
-                   (f'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 기준선 {base.get("name") or ""} {bv:,.2f} s' if bv and ('TAT (s)', 'deg') in cols else ''),
+                   (f'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 기준선 {base.get("name") or ""} {bv:,.2f} s'
+                    + (f' ({base["src"]})' if base.get('src') else '') if bv and ('TAT (s)', 'deg') in cols else ''),
                    (f'포함할 VM: {it["vms"]}' if vm_tokens(it.get('vms')) else '')])
 
 
@@ -387,12 +388,13 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
     doc.add_paragraph(f'작성일: {date}')
     doc.add_heading('1. 비교 대상', level=1)
     table('비교 대상 케이스', ['표시 이름', '케이스명', '설명', '호스트', '잡 시작', '잡 종료', '실행 시간 (s)'],
-          [[c['name'], c['case'].get('show_id') or c['id'], (c['case'].get('label') or '') + (' (이전 결과)' if c['case'].get('prior') else ''), c['case'].get('host') or '', f'{meta[c["id"]]["start"]:%Y-%m-%d %H:%M:%S}',
+          [[c['name'], c['case'].get('show_id') or c['id'], (c['case'].get('label') or '') + ('' if c['case'].get('baseline') else ' (이전 결과)' if c['case'].get('prior') else ''), c['case'].get('host') or '', f'{meta[c["id"]]["start"]:%Y-%m-%d %H:%M:%S}',
             f'{meta[c["id"]]["end"]:%Y-%m-%d %H:%M:%S}', f'{(meta[c["id"]]["end"] - meta[c["id"]]["start"]).total_seconds():,.0f}'] for c in sel])
     D._notes(doc, ['그래프 가로축의 케이스 순서와 색: 위 표의 순서, 케이스마다 색 계열 1개(같은 케이스의 VM 은 계열 안의 색으로 구분)',
                    '통계 기준: 잡 실행 구간(시작~종료 시각)의 수집값',
                    (f'기준선: {bname} ({base.get("kind") or "구분 없음"}) TAT {bval:,.2f} s'
-                    + (f', 조건 {base["cond"]}' if base.get('cond') else '') if bval else '기준선: 지정 없음')])
+                    + (f', 조건 {base["cond"]}' if base.get('cond') else '') + (f' ({base["src"]})' if base.get('src') else '')
+                    if bval else '기준선: 지정 없음')])
 
     doc.add_heading('2. 지표별 비교', level=1)
     for k, raw in enumerate(spec['metrics'], 1):

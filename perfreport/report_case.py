@@ -308,8 +308,43 @@ def _gaps(t):
     return float(t.diff().dt.total_seconds().max() or 0) if len(t) > 1 else 0.0
 
 
+def _tail(h):
+    m = re.search(r'([A-Za-z]+\d+)$', str(h))
+    return m.group(1).lower() if m else str(h).lower()
+
+
+def base_lookup(sm):
+    """기준선 대표 케이스 요약의 지표 통계로 (지표, VM) → 평균 을 찾는 함수. 지표는 단위 표기만 달라도 같은 지표로 보고,
+    VM 은 이름이 같은 것 → 이름 끝(예: vm01)이 같은 것 → 기준선에 VM 이 하나뿐이면(BM 등) 그 값 순서로 고른다."""
+    rows = [r for r in (sm or {}).get('stats') or [] if r.get('mean') == r.get('mean')]
+    pick = units_mod.same_metric(list(dict.fromkeys(r['metric'] for r in rows)))
+
+    def get(metric, entity):
+        bm = pick(metric)
+        if bm is None:
+            return None
+        rs = [r for r in rows if r['metric'] == bm]
+        hit = next((r for r in rs if str(r['entity']) == str(entity)), None) \
+            or next((r for r in rs if _tail(r['entity']) == _tail(entity)), None) or (rs[0] if len(rs) == 1 else None)
+        return (hit['entity'], float(hit['mean'])) if hit else None
+    return get
+
+
+def _signed(x, digits=2):
+    t = f'{abs(x):,.{digits}f}'
+    return t if float(t.replace(',', '')) == 0 else ('+' if x > 0 else '-') + t
+
+
+def _base_diff(v, b, unit):
+    """기준선 대비 차이 글. % 단위 지표는 두 값의 차(%p), 그 밖에는 기준선 대비 비율(%). 반올림해 0 이면 부호 없이 0."""
+    d = v - b
+    if unit == '%':
+        return _signed(d, 3 if abs(d) < 0.1 else 2) + '%p'
+    return _signed(d / abs(b) * 100) + '%' if b else _signed(d)
+
+
 def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_unassigned=True,
-               palette=None, chart_width_cm=None, pool=None, phase=None, jobs=None, tat_base=None, ref=None):
+               palette=None, chart_width_cm=None, pool=None, phase=None, jobs=None, tat_base=None, ref=None, base=None):
     """case: {id, label, host, start, end}. df: 이 케이스의 행만 (case 열 = case id).
     roles: {지표: (역할, 순서)}. 이 케이스 데이터에 있는 지표로 역할이 하나라도 있으면 역할 순서로 절을 나눈다.
     include_unassigned: 역할 미지정 지표를 Appendix A 에 넣을지. 역할이 없으면 기본 양식(분류별 절).
@@ -319,6 +354,8 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
     phase: 이 케이스에 연결된 phase 요약(phase.summarize). 있으면 phase 소요 시간 절을 넣고 시계열 그래프 배경에 phase 구간을 그린다.
     jobs: 이 케이스에 연결된 잡 정리(jobs.classify). tat_base: 이 케이스의 TAT 기준선 {'name', 'kind', 'value'(초), 'cond', 'note'} 또는 None.
     ref: 비교 기준 케이스 {'name', 'note', 'jobs', 'phase'} 또는 None. 있으면 TAT 절에 기준 케이스 대비 표, phase 절에 두 케이스의 누적 막대.
+    base: 기준선 대표 케이스 {'name', 'sm'(케이스 요약), 'tat'} 또는 None. 있으면 2절에 기준선 대비 주요 지표 표,
+          phase 누적 막대에 기준선 막대, Appendix 에 기준선 대비 지표 전체 표.
     반환: (저장한 경로, 그래프 수, 문서 글자)."""
     from . import roles as R
     os.makedirs(chart_dir, exist_ok=True)
@@ -458,7 +495,8 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         table('TAT 요약 (s)', ['항목'] + [(', '.join(m['hosts']) or m['label']) + (f' · {m["code"]}' if len({x['code'] for x in tmains}) > 1 else '')
                                         for m in tmains], rows)
         D._notes(doc, ['TAT: VM 마다 TAT 측정 잡(동시에 시작한 잡 세트)의 elapsed 평균 · 최소 · 최대는 그 세트 안의 잡 elapsed',
-                       (f'Degradation 기준선: {tat_base.get("name") or tat_base.get("note") or "기준선"} {bv:,.2f} s' if bv else ''),
+                       (f'Degradation 기준선: {tat_base.get("name") or tat_base.get("note") or "기준선"} {bv:,.2f} s'
+                        + (f' ({tat_base["src"]})' if tat_base.get('src') else '') if bv else ''),
                        '잡별 값: Appendix 잡 결과 표'])
     core = R.members(roles, R.ROLES[0])
     pick = units_mod.same_metric(present)          # 단위를 GB · Gbps 로 바꿨어도 같은 지표를 찾는다
@@ -484,6 +522,24 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         D._notes(doc, ['지표별 평균과 최대를 각각 기재',
                        '남은 자원 지표(여유 메모리, 잔여 swap): 최대 대신 최솟값 기재',
                        '미수집 지표: 빈 칸'])
+    bget = base_lookup(base['sm']) if base and not nodata else None
+    if bget:                                     # 기준선 대비 주요 지표: 요약 표와 같은 지표의 평균을 기준선 대표 케이스의 평균과 비교
+        rows = []
+        for e in ents:
+            for m in keys:
+                x = st[(st['entity'] == e) & (st['metric'] == m)]
+                hit = bget(m, e)
+                if len(x) and hit:
+                    v = float(x['mean'].iloc[0])
+                    rows.append([e, m, analyze.fmt(v), hit[0], analyze.fmt(hit[1]), _base_diff(v, hit[1], units.get(m))])
+        if rows:
+            table(f'기준선 {base["name"]} 대비 {head} 평균', ['VM', '지표', '평균', '기준선 VM', '기준선 평균', '차이'], rows)
+            D._notes(doc, [f'기준선: {base["name"]} 대표 케이스의 잡 실행 구간 평균',
+                           '차이: (평균 − 기준선 평균) ÷ 기준선 평균 × 100, % 단위 지표는 두 값의 차(%p)',
+                           '기준선 VM: 이름이 같은 VM, 없으면 이름 끝(예: vm01)이 같은 VM, 기준선에 VM 이 하나뿐이면 그 VM',
+                           '전체 지표 표: Appendix 기준선 대비 지표'])
+        else:
+            D._notes(doc, [f'기준선 {base["name"]}: 대표 케이스에 같은 지표가 없어 지표 비교를 하지 않음'])
 
     no = 3
     mains = (jobs or {}).get('mains') or []
@@ -518,6 +574,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
                   [[', '.join(m['hosts']) or m['label'], f'{m["tat"]:,.2f}', bn, tat_base.get('kind') or '', f'{bv:,.2f}',
                     f'{jobs_mod.degradation(m["tat"], bv):+.2f}'] for m in mains])
             D._notes(doc, ['Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 양수는 기준선 대비 TAT 증가',
+                           (f'기준선 TAT 출처: {tat_base["src"]}' if tat_base.get('src') else ''),
                            (f'기준선 조건: {tat_base["cond"]}' if tat_base.get('cond') else ''),
                            (f'기준선 비고: {tat_base["note"]}' if tat_base.get('note') and tat_base.get('note') != bn else '')])
 
@@ -571,12 +628,16 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
                            + (', 두 기록의 잡 수 불일치' if phase['jobs'] != len(main['jobs']) else '')])
         state['n'] += 1
         rph = (ref or {}).get('phase')
+        bph = ((base or {}).get('sm') or {}).get('phase')
         D._sub(doc, 'phase별 self 시간 누적', 2)
-        if rph:
-            D._notes(doc, [f'비교 기준 케이스 {ref["name"]}: phase 합계 {rph["total"]:,.2f} s, 이 케이스 {phase["total"]:,.2f} s '
-                           f'(차이 {(phase["total"] - rph["total"]) / rph["total"] * 100:+.2f}%)'])
-        picture(_phase_stack(os.path.join(chart_dir, 'phase_stack.png'), ([(f'{ref["name"]} (기준)', rph)] if rph else []) + [(cid, phase)]),
-                '그림. phase별 self 시간 누적' + (' (왼쪽: 비교 기준 케이스)' if rph else ''),
+        D._notes(doc, [(f'기준선 {base["name"]}: phase 합계 {bph["total"]:,.2f} s, 이 케이스 {phase["total"]:,.2f} s '
+                        f'(차이 {(phase["total"] - bph["total"]) / bph["total"] * 100:+.2f}%)' if bph and bph.get('total') else ''),
+                       (f'비교 기준 케이스 {ref["name"]}: phase 합계 {rph["total"]:,.2f} s, 이 케이스 {phase["total"]:,.2f} s '
+                        f'(차이 {(phase["total"] - rph["total"]) / rph["total"] * 100:+.2f}%)' if rph else '')])
+        left = [x for x, ok in (('기준선', bph), ('비교 기준 케이스', rph)) if ok]
+        picture(_phase_stack(os.path.join(chart_dir, 'phase_stack.png'), ([(f'{base["name"]} (기준선)', bph)] if bph else [])
+                             + ([(f'{ref["name"]} (기준)', rph)] if rph else []) + [(cid, phase)]),
+                '그림. phase별 self 시간 누적' + (f' (왼쪽부터 {", ".join(left)}, 이 케이스)' if left else ''),
                 ['막대 구성: 실행 순서대로 아래부터 누적',
                  '' if nodata else '시계열 그래프 배경: phase 구간 (교대 음영, 전체의 3% 이상 단계만 이름 표기'
                  + (', 주황 점선은 Load · Compute 경계)' if phase.get('load') else ')')])
@@ -680,6 +741,22 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         doc.add_heading(f'Appendix {next(letters)}. 잡 결과 표', level=1)
         for fn in appx:
             fn()
+
+    if bget:                                 # 기준선 대비 지표 전체: 문서에 실은 지표 전부
+        brows = []
+        for m in dict.fromkeys(state['order'] or in_doc):
+            for e in ents:
+                x = st[(st['entity'] == e) & (st['metric'] == m)]
+                hit = bget(m, e)
+                if len(x) and hit:
+                    v = float(x['mean'].iloc[0])
+                    brows.append([m, e, analyze.fmt(v), hit[0], analyze.fmt(hit[1]), _base_diff(v, hit[1], units.get(m))])
+        if brows:
+            doc.add_heading(f'Appendix {next(letters)}. 기준선 대비 지표', level=1)
+            D._notes(doc, [f'기준선: {base["name"]} 대표 케이스의 잡 실행 구간 평균',
+                           '차이: (평균 − 기준선 평균) ÷ 기준선 평균 × 100, % 단위 지표는 두 값의 차(%p)',
+                           '기준선에 없는 지표 · VM: 표에서 제외'])
+            table(f'기준선 {base["name"]} 대비 지표 평균', ['지표', 'VM', '평균', '기준선 VM', '기준선 평균', '차이'], brows)
 
     doc.add_heading(f'Appendix {next(letters)}. 데이터 출처', level=1)
     if nodata:

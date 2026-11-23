@@ -1,0 +1,7 @@
+# 열 이름 자동 인식 CSV: 다른 입력 형식에 맞지 않는 CSV 에만 쓴다.
+# 시각 열(Time · Timestamp …), 대상 열(VM · Hostname · Host · Name …)을 열 이름과 값으로 고르고, 나머지 숫자 열을 지표로 읽는다.
+# 대상 열이 없으면 파일 이름에서 호스트 이름을 꺼낸다 (예: ops_metric_bm01_20260105-100000_001.csv → bm01).
+type: csv_auto
+source_system: CSV (열 이름 자동 인식)
+short_name: csv
+metrics: all_numeric
