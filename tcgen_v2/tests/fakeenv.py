@@ -65,8 +65,8 @@ if [ -n "$KEY" ] || [ "$LOGIN" = root ]; then
   echo "esx $h $*" >> "$FAKE_ROOT/ssh_calls.txt"
   HOME=$d; TCGEN_TMP=$d/tmp; TCGEN_CRON_DIR=$d/cron; TCGEN_VMFS_ROOT=$d/vmfs; TCGEN_POLL_SEC=0.05
   TCGEN_LPAGE_POLL_SEC=`cat "$FAKE_ROOT/lpage_poll"`
-  FAKE_ESX_HOME=$d; FAKE_HOST=$h; TZ=UTC; FAKE_CLOCK_OFFSET=`cat "$d/clock_offset" 2>/dev/null`
-  export HOME TCGEN_TMP TCGEN_CRON_DIR TCGEN_VMFS_ROOT TCGEN_POLL_SEC TCGEN_LPAGE_POLL_SEC FAKE_ESX_HOME FAKE_HOST TZ FAKE_CLOCK_OFFSET
+  FAKE_ESX_HOME=$d; FAKE_HOST=$h; TZ=UTC; FAKE_CLOCK_OFFSET=`cat "$d/clock_offset" 2>/dev/null`; TCGEN_PS=$FAKE_ROOT/fakebin/esxps
+  export HOME TCGEN_TMP TCGEN_CRON_DIR TCGEN_VMFS_ROOT TCGEN_POLL_SEC TCGEN_LPAGE_POLL_SEC FAKE_ESX_HOME FAKE_HOST TZ FAKE_CLOCK_OFFSET TCGEN_PS
   cd "$d" || exit 1
   [ $# -gt 0 ] || exit 0
   exec "$@"
@@ -371,6 +371,29 @@ if args[:3] == ["vm", "process", "list"]:          # running VMs: World ID, VMX 
             sys.stdout.write("%%s\n   World ID: %%d\n   Process ID: 0\n   VMX Cartel ID: %%d\n   UUID: 42 0a\n   Display Name: %%s\n"
                              "   Config File: /vmfs/volumes/%%s/%%s\n\n" %% (v["name"], w, w - 1, v["name"], v["ds"], v["file"]))
     sys.exit(0)
+def catcfg():
+    p = os.path.join(home, "cat.json")
+    c = {"ways": 15, "closids": 15, "vendor": "GenuineIntel", "sockets": 2}
+    if os.path.exists(p):
+        with open(p) as f:
+            c.update(json.load(f))
+    return c
+if args[:7] == ["hardware", "cpu", "cpuid", "raw", "list", "-c", "0"]:     # the table form of the vm-support cpuid.sh
+    c = catcfg()
+    v = c["vendor"].encode("ascii")
+    ebx, edx, ecx = [int.from_bytes(v[i:i + 4], "little") for i in (0, 4, 8)]
+    sys.stdout.write("Leaf        Subleaf     EAX         EBX         ECX         EDX\n")
+    sys.stdout.write("----------  ----------  ----------  ----------  ----------  ---\n")
+    sys.stdout.write("0x00000000  0x00000000  0x00000024  0x%%08x  0x%%08x  0x%%08x  \n" %% (ebx, ecx, edx))
+    if c.get("leaf10", True):
+        sys.stdout.write("0x00000010  0x00000000  0x00000000  0x0000000e  0x00000000  0x00000000  \n")
+        sys.stdout.write("0x00000010  0x00000001  0x%%08x  0x0000c000  0x0000000e  0x%%08x  \n" %% (c["ways"] - 1, c["closids"] - 1))
+    sys.exit(0)
+if args[:4] == ["hardware", "cpu", "global", "get"]:
+    c = catcfg()
+    sys.stdout.write("   CPU Packages: %%d\n   CPU Cores: %%d\n   CPU Threads: %%d\n   Hyperthreading Active: true\n"
+                     %% (c["sockets"], 16 * c["sockets"], 32 * c["sockets"]))
+    sys.exit(0)
 if args[:3] != ["system", "settings", "advanced"] or len(args) < 6 or args[3] not in ("list", "set") or args[4] != "-o":
     sys.stderr.write("Error: Unknown command or namespace %%s\n" %% " ".join(args))
     sys.exit(1)
@@ -466,8 +489,96 @@ if len(args) == 3 and args[:2] == ["-e", "get"] and args[2].startswith("/memory/
     sys.stdout.write("VM lpage info {\n   Current number of 2MB page backings:12\n   Current number of 1GB page backings:%%d\n"
                      "   1GB page backing attempts failed:%%d\n}\n" %% (cur, int(v.get("lpage_failed", 0))))
     sys.exit(0)
+# CAT: state in <host>/cat.json (ways, llc instances, masks and reserved flags, tags of vCPU worlds)
+catp = os.path.join(home, "cat.json")
+cat = {"ways": 15, "closids": 15, "vendor": "GenuineIntel", "sockets": 2, "llc": [0, 1]}
+if os.path.exists(catp):
+    with open(catp) as f:
+        cat.update(json.load(f))
+full = (1 << cat["ways"]) - 1
+def mask_of(i, c):
+    return cat.setdefault("masks", {}).get("%%d/%%d" %% (i, c), "0x%%x" %% (full if c == 0 else full >> 2))
+def save_cat():
+    with open(catp + ".tmp", "w") as f:
+        json.dump(cat, f, indent=1)
+    os.rename(catp + ".tmp", catp)
+def notfound(path):
+    sys.stderr.write("VSI node (195887110)(bad3)%%s: Not found\n" %% path)
+    sys.exit(1)
+q = "/sched/qos/resources/llc"
+if len(args) == 3 and args[:2] == ["-e", "ls"] and args[2].rstrip("/") == q:
+    for i in cat["llc"]:
+        sys.stdout.write("%%d/\n" %% i)
+    sys.exit(0)
+if len(args) >= 3 and args[0] == "-e" and args[2].startswith(q + "/"):
+    parts = args[2][len(q) + 1:].strip("/").split("/")
+    if len(parts) != 4 or not parts[0].isdigit() or int(parts[0]) not in cat["llc"] or parts[1] not in ("closID", "rmID") \
+            or not parts[2].isdigit() or parts[3] not in ("mask", "reserved") or cat.get("noclos") \
+            or int(parts[2]) >= cat["closids"] or (parts[1] == "rmID" and parts[3] == "mask"):
+        notfound(args[2])
+    i, kind, n, item = int(parts[0]), parts[1], int(parts[2]), parts[3]
+    key = "%%d/%%s/%%d" %% (i, kind, n)
+    if args[1] == "get" and len(args) == 3:
+        if item == "mask":
+            sys.stdout.write(mask_of(i, n) + "\n")
+        else:
+            sys.stdout.write("%%d\n" %% cat.setdefault("reserved", {}).get(key, 1 if n == 0 else 0))
+        sys.exit(0)
+    if args[1] == "set" and len(args) == 4:
+        if item == "mask":
+            v = int(args[3], 16)
+            if v == 0 or v > full or bin(v)[2:].strip("0").count("0"):
+                sys.stderr.write("vsish: set failed: Bad parameter\n")
+                sys.exit(1)
+            cat.setdefault("masks", {})["%%d/%%d" %% (i, n)] = "0x%%x" %% v
+        else:
+            if cat.setdefault("reserved", {}).get(key, 1 if n == 0 else 0) == 1 and args[3] == "1":
+                sys.stderr.write("vsish: set failed: Out of resources\n")
+                sys.exit(1)
+            cat["reserved"][key] = int(args[3])
+        save_cat()
+        sys.exit(0)
+    notfound(args[2])
+if len(args) == 6 and args[:3] == ["-e", "set", "/sched/qos/setID"]:
+    if cat.get("noclos"):
+        notfound("/sched/qos/setID")
+    cat.setdefault("tags", {})[args[3]] = [int(args[4]), int(args[5])]
+    save_cat()
+    sys.exit(0)
+if len(args) == 3 and args[:2] == ["-e", "get"] and args[2].startswith("/sched/Vcpus/") and args[2].endswith("/stats/summaryStats"):
+    wid = args[2].split("/")[3]
+    r, c = cat.get("tags", {}).get(wid, cat.get("default_tag", [0, 0]))
+    sys.stdout.write("vcpu summary stats {\n   rmID:%%d\n   closID:%%d\n   ready:0\n}\n" %% (r, c))
+    sys.exit(0)
 sys.stderr.write("fake vsish: unknown arguments %%s\n" %% " ".join(args))
 sys.exit(1)
+''' % sys.executable
+
+FAKE_ESXPS = r'''#!%s
+# fake ps of an ESXi host: the worlds of the running VMs (vmx, vCPU worlds "vmx-vcpu-<n>:<name>", mks). A power on gives
+# new world IDs (the tags of CAT are lost, as on a real host)
+import json, os, re, sys
+
+home = os.environ["FAKE_ESX_HOME"]
+with open(os.path.join(home, "vms.json")) as f:
+    vms = json.load(f)["vms"]
+sys.stdout.write("WID      CID      WorldName                                 Command\n")
+for v in vms:
+    if v["state"] not in ("on", "shutting"):
+        continue
+    n = 8
+    try:
+        with open(os.path.join(home, "vmfs", v["ds"], v["file"]), encoding="latin-1") as f:
+            m = re.search(r'^numvcpus\s*=\s*"(\d+)"', f.read(), re.M)
+        n = int(m.group(1)) if m else 1
+    except OSError:
+        pass
+    gen = int(float(v.get("on_at", 0))) %% 89
+    base = 3000000 + int(v["id"]) * 10000 + gen * 100
+    sys.stdout.write("%%-8d %%-8d %%-41s %%s\n" %% (base, base, "vmx", "/bin/vmx"))
+    for k in range(n):
+        sys.stdout.write("%%-8d %%-8d %%-41s %%s\n" %% (base + 1 + k, base, "vmx-vcpu-%%d:%%s" %% (k, v["name"]), ""))
+    sys.stdout.write("%%-8d %%-8d %%-41s %%s\n" %% (base + 99, base, "vmx-mks:%%s" %% v["name"], ""))
 ''' % sys.executable
 
 
@@ -490,7 +601,8 @@ class FakeEnv(object):
             os.makedirs(d)
         for name, text in (("ssh", FAKE_SSH), ("setsid", FAKE_SETSID), ("crontab", FAKE_CRONTAB), ("pgrep", FAKE_PGREP),
                            ("date", FAKE_DATE), ("sleep", FAKE_SLEEP), ("hostname", FAKE_HOSTNAME),
-                           ("ssh-keygen", FAKE_KEYGEN), ("vim-cmd", FAKE_VIMCMD), ("esxcli", FAKE_ESXCLI), ("vsish", FAKE_VSISH)):
+                           ("ssh-keygen", FAKE_KEYGEN), ("vim-cmd", FAKE_VIMCMD), ("esxcli", FAKE_ESXCLI), ("vsish", FAKE_VSISH),
+                           ("esxps", FAKE_ESXPS)):
             write_exec(os.path.join(self.fakebin, name), text)
         if dash:
             os.symlink(shutil.which("dash"), os.path.join(self.fakebin, "sh"))     # 모든 sh 호출을 dash 로
@@ -619,6 +731,29 @@ class FakeEnv(object):
 
     def esx_dir(self, name):
         return os.path.join(self.esx, name)
+
+    def set_cat(self, name, **kw):
+        """CAT of the fake host: ways, closids, vendor, sockets, llc (instance numbers), noclos (no closID nodes, as AMD on
+        ESXi 8.0 U3), leaf10 (False: CPUID has no leaf 0x10), masks {"<llc>/<closID>": "0x.."}, default_tag [rm, clos]."""
+        p = os.path.join(self.esx, name, "cat.json")
+        cur = self.cat(name)
+        cur.update(kw)
+        with open(p, "w") as f:
+            json.dump(cur, f, indent=1)
+
+    def cat(self, name):
+        p = os.path.join(self.esx, name, "cat.json")
+        if not os.path.exists(p):
+            return {}
+        with open(p) as f:
+            return json.load(f)
+
+    def cat_masks(self, name, llc=0):
+        """{closID: mask} of one LLC instance as the fake vsish reads it (0x.. without leading zeros)."""
+        c = {"ways": 15}
+        c.update(self.cat(name))
+        full = (1 << c["ways"]) - 1
+        return dict((n, (c.get("masks") or {}).get("%d/%d" % (llc, n), "0x%x" % (full if n == 0 else full >> 2))) for n in range(3))
 
     def esx_calls(self, name):
         p = os.path.join(self.esx, name, "calls.log")

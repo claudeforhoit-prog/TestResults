@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-tcgen_apply.py 2.14 - apply ESXi host advanced options and VM configuration (.vmx) keys for one test case.
+tcgen_apply.py 2.17 - apply ESXi host advanced options and VM configuration (.vmx) keys for one test case.
 
 Runs ON THE ESXi HOST with the python3 that ships with ESXi. Standard library only, Python 3.5 syntax.
 The tcgen sequence runner (tcrun, on the jump VM) uploads this file to /tmp/tcgen on the host and runs it over ssh.
@@ -24,6 +24,21 @@ Usage (the settings come on standard input, see "spec" below):
                                                Prints "TCGEN-CFG <vm>|<group>|<item>|<value>": group basic (power state, cpu,
                                                memory, shares), adv (advanced keys of the .vmx), aff (CPU affinity keys).
                                                An empty value: the .vmx has no such key.
+                                               A line "cat" adds the CAT state (see catinfo) of the VMs of the spec.
+  python3 tcgen_apply.py catinfo               read only: Intel RDT CAT (L3 cache allocation) state of the host: L3 ways and
+                                               closIDs (CPUID leaf 0x10), sockets, LLC instances, masks and reserved flags of
+                                               closID 0-3 on every LLC instance, and the rmID/closID of the vCPUs of the VMs
+                                               named by "vm <name>" lines on standard input (every running VM when none).
+  python3 tcgen_apply.py catset                change the CAT state. Standard input (one item per line):
+                                                 w <ways>               the host must have this many L3 ways, else nothing
+                                                                        is changed
+                                                 reserve                reserve rmID 1, 2 and closID 1, 2 on every LLC
+                                                                        instance (already reserved IDs are skipped)
+                                                 mask <closID> <0x..>   mask of that closID on every LLC instance
+                                                 tag <vm> <rmID> <closID>   every vCPU of that running VM
+                                                 retag <rm>/<clos> <rm>/<clos>  every vCPU of a running VM that has the
+                                                                        first pair gets the second (back to the default)
+                                               Then the state is read back (as catinfo) and compared with what was set.
 
 spec (one item per line, ASCII):
   opt shutdown_wait <seconds>      how long to wait for the guest shutdown before a hard power off (default 600)
@@ -36,22 +51,28 @@ Commands used (Broadcom KB): vim-cmd vmsvc/getallvms, get.summary, power.getstat
 power.on, reload (KB 343248, 320877, 345049, 308360); esxcli system settings advanced list/set (KB 310338).
 1GB page backing: esxcli vm process list (world ID) and vsish -e get /memory/lpage/vmLpage/<id>
 ("Current number of 1GB page backings", "1GB page backing attempts failed").
+CAT: the vsish nodes and the order of set_cat_qos (perfscript vm_config):
+vsish -e ls /sched/qos/resources/llc/, .../llc/<i>/closID/<c>/mask and /reserved, .../llc/<i>/rmID/<r>/reserved,
+vsish -e set /sched/qos/setID <world> <rmID> <closID>, vsish -e get /sched/Vcpus/<world>/stats/summaryStats (rmID, closID),
+ps (vCPU worlds "vmx-vcpu-<n>:<VM name>"), esxcli hardware cpu cpuid raw list -c 0 (leaf 0x10 subleaf 1: EAX bits 4:0 + 1 =
+L3 ways, EDX bits 15:0 + 1 = closIDs), esxcli hardware cpu global get (CPU Packages).
 
 Output: lines for people, plus lines that start with "TCGEN-" for the runner. The last line is always
 "TCGEN-RESULT <word> [text]". Exit status 0 = done, 1 = error. The same lines go to <tmp>/apply.log.
 
-Environment variables for local tests only (not set on a real host): TCGEN_VMFS_ROOT, TCGEN_TMP, TCGEN_POLL_SEC.
+Environment variables for local tests only (not set on a real host): TCGEN_VMFS_ROOT, TCGEN_TMP, TCGEN_POLL_SEC, TCGEN_PS.
 """
 import json
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
 
-VERSION = "2.16"
+VERSION = "2.17"
 VMFS_ROOT = os.environ.get("TCGEN_VMFS_ROOT", "/vmfs/volumes")
 TMP = os.environ.get("TCGEN_TMP", "/tmp/tcgen")
 POLL = float(os.environ.get("TCGEN_POLL_SEC", "5"))
@@ -60,6 +81,10 @@ POWERON_WAIT = 5400          # seconds that vim-cmd vmsvc/power.on may take when
 LINE_RE = re.compile(r'^\s*([^\s=#"]+)\s*=\s*(?:"(.*)"|(.*?))\s*$')
 VM_ROW_RE = re.compile(r"^(\d+)\s+(.+?)\s+\[([^\]]+)\]\s+(.+?\.vmx)(?:\s|$)")
 LOG = []
+QOS_ROOT = "/sched/qos/resources/llc"
+PS = os.environ.get("TCGEN_PS", "ps")                       # vCPU worlds (tests: a fake ps of the fake host)
+VCPU_RE = re.compile(r"^vmx-vcpu-(\d+):(.+)$")
+MASK_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 
 
 class Fail(Exception):
@@ -651,7 +676,7 @@ SNAP_AFF_RE = re.compile(r"^sched\.(vcpu|node)(\d+)\.affinity$")
 
 
 def read_snap_spec(data):
-    vms, keys, hosts = [], [], []
+    vms, keys, hosts, cat = [], [], [], []
     for raw in data.decode("ascii", "replace").split("\n"):
         line = raw.rstrip("\r").strip()
         if not line or line.startswith("#"):
@@ -667,11 +692,13 @@ def read_snap_spec(data):
         elif word == "host" and rest:
             if rest not in hosts:
                 hosts.append(rest)
+        elif word == "cat" and not rest:
+            cat.append(True)
         else:
             raise Fail("snapshot spec: unknown line: %r" % line)
     if not vms:
         raise Fail("snapshot spec: no vm line")
-    return vms, keys, hosts
+    return vms, keys, hosts, bool(cat)
 
 
 def snap_number(values):
@@ -722,7 +749,7 @@ def snap_vm(name, lines, state, keys):
     return rows
 
 
-def cmd_snapshot(vms, keys, hosts=()):
+def cmd_snapshot(vms, keys, hosts=(), cat=False):
     """Read only: the settings of each VM as lines TCGEN-CFG <vm>|<group>|<item>|<value>, and the value that each host
     option of the spec (host </Section/Option>) has now as a line TCGEN-HOPT </Section/Option>|<value>."""
     table = all_vms()
@@ -746,7 +773,241 @@ def cmd_snapshot(vms, keys, hosts=()):
             out("host option %s: not read: %s" % (path, e))
             continue
         out("TCGEN-HOPT %s|%s" % (path, value.replace("\t", " ")))
+    if cat:
+        cat_print(cat_state(vms))
     result("snapshot", "%d of %d VM(s) read" % (n, len(vms)))
+
+
+# ---------------------------------------------------------------- CAT (Intel RDT L3 cache allocation)
+def cat_cpuid():
+    """(L3 ways, closIDs, CPU vendor) from CPUID of cpu 0. None when the host does not show leaf 0x10 subleaf 1."""
+    try:
+        rc, text = run(["esxcli", "hardware", "cpu", "cpuid", "raw", "list", "-c", "0"], 60)
+    except Fail:
+        return None, None, ""
+    ways = closids = None
+    vendor = ""
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) < 6 or not f[0].lower().startswith("0x"):
+            continue
+        try:
+            leaf, sub, eax, ebx, ecx, edx = [int(x, 16) for x in f[:6]]
+        except ValueError:
+            continue
+        if leaf == 0 and sub == 0:
+            vendor = struct.pack("<III", ebx, edx, ecx).decode("ascii", "replace")
+        elif leaf == 0x10 and sub == 1:
+            ways, closids = (eax & 0x1f) + 1, (edx & 0xffff) + 1
+    return ways, closids, vendor
+
+
+def cat_sockets():
+    try:
+        rc, text = run(["esxcli", "hardware", "cpu", "global", "get"], 60)
+    except Fail:
+        return None
+    m = re.search(r"CPU Packages\s*:\s*(\d+)", text)
+    return int(m.group(1)) if m else None
+
+
+def vsi_get(path):
+    try:
+        rc, text = run(["vsish", "-e", "get", path], 30)
+    except Fail:
+        return None
+    return text.strip() if rc == 0 else None
+
+
+def vsi_set(path, *values):
+    try:
+        rc, text = run(["vsish", "-e", "set", path] + [str(v) for v in values], 30)
+    except Fail as e:
+        return False, str(e)
+    return rc == 0, short(text)
+
+
+def cat_llc():
+    """LLC instance numbers that ESXi shows (empty: no CAT nodes on this host)."""
+    try:
+        rc, text = run(["vsish", "-e", "ls", QOS_ROOT + "/"], 30)
+    except Fail:
+        return []
+    if rc != 0:
+        return []
+    return sorted(int(x.strip("/")) for x in text.split() if x.strip("/").isdigit())
+
+
+def vcpu_worlds():
+    """{VM name: [vCPU world IDs]} of the running VMs (ps: world ID in column 1, world name in column 3)."""
+    try:
+        rc, text = run([PS], 60)
+    except Fail:
+        return {}
+    worlds = {}
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 3 and f[0].isdigit():
+            m = VCPU_RE.match(f[2])
+            if m:
+                worlds.setdefault(m.group(2), []).append(f[0])
+    return worlds
+
+
+def world_tag(wid):
+    """(rmID, closID) of a vCPU world, (None, None) when it cannot be read."""
+    text = vsi_get("/sched/Vcpus/%s/stats/summaryStats" % wid) or ""
+    r = re.search(r"rmID\s*:\s*(\d+)", text)
+    c = re.search(r"closID\s*:\s*(\d+)", text)
+    return (int(r.group(1)) if r else None, int(c.group(1)) if c else None)
+
+
+def mask_num(text):
+    try:
+        return int(text, 16) if text and MASK_RE.match(text.strip()) else None
+    except ValueError:
+        return None
+
+
+def cat_state(vms):
+    """What catinfo prints: {"ways", "closids", "vendor", "sockets", "llc": [i], "masks": {(i, c): (mask, reserved)},
+    "vms": {name: {(rm, clos): count}}} (a VM that is not running: {})."""
+    ways, closids, vendor = cat_cpuid()
+    st = {"ways": ways, "closids": closids, "vendor": vendor, "sockets": cat_sockets(), "llc": cat_llc(), "masks": {}, "vms": {}}
+    for i in st["llc"]:
+        for c in range(4):
+            base = "%s/%d/closID/%d" % (QOS_ROOT, i, c)
+            st["masks"][(i, c)] = (vsi_get(base + "/mask"), vsi_get(base + "/reserved"))
+    worlds = vcpu_worlds()
+    for name in (vms or sorted(worlds)):
+        tags = {}
+        for wid in worlds.get(name, []):
+            t = world_tag(wid)
+            tags[t] = tags.get(t, 0) + 1
+        st["vms"][name] = tags
+    return st
+
+
+def cat_print(st):
+    out("TCGEN-CATHOST ways=%s closids=%s llc=%s vendor=%s sockets=%s" % (
+        st["ways"] or "-", st["closids"] or "-", ",".join(str(i) for i in st["llc"]) or "-", st["vendor"] or "-",
+        st["sockets"] or "-"))
+    for (i, c), (m, r) in sorted(st["masks"].items()):
+        out("TCGEN-CATMASK %d %d %s %s" % (i, c, m or "-", r or "-"))
+    for name, tags in sorted(st["vms"].items()):
+        n = sum(tags.values())
+        text = ";".join("%s/%sx%d" % ("-" if r is None else r, "-" if c is None else c, k)
+                        for (r, c), k in sorted(tags.items(), key=lambda x: tuple(-1 if v is None else v for v in x[0])))
+        out("TCGEN-CATVM %s %d %s" % (name, n, text or "-"))
+    if st["vendor"] and st["vendor"] != "GenuineIntel":
+        out("TCGEN-CATWARN %s: ESXi 8.0 U3 on an AMD EPYC host showed no closID and rmID entries. CAT may not work on this host"
+            % st["vendor"])
+    if not st["llc"]:
+        out("TCGEN-CATWARN no LLC instance under %s: this host shows no CAT nodes" % QOS_ROOT)
+
+
+def cmd_catinfo(vms):
+    st = cat_state(vms)
+    cat_print(st)
+    result("catinfo", "ways %s, %d LLC instance(s), %d VM(s)" % (st["ways"] or "-", len(st["llc"]), len(st["vms"])))
+
+
+def read_cat_spec(data):
+    spec = {"w": None, "reserve": False, "masks": [], "tags": [], "retags": []}
+    for raw in data.decode("ascii", "replace").split("\n"):
+        line = raw.rstrip("\r").strip()
+        if not line or line.startswith("#"):
+            continue
+        f = line.split()
+        if f[0] == "w" and len(f) == 2 and f[1].isdigit():
+            spec["w"] = int(f[1])
+        elif f == ["reserve"]:
+            spec["reserve"] = True
+        elif f[0] == "mask" and len(f) == 3 and f[1].isdigit() and MASK_RE.match(f[2]) and int(f[2], 16) > 0:
+            spec["masks"].append((int(f[1]), "0x%x" % int(f[2], 16)))
+        elif f[0] == "tag" and len(f) == 4 and f[2].isdigit() and f[3].isdigit():
+            spec["tags"].append((f[1], int(f[2]), int(f[3])))
+        elif f[0] == "retag" and len(f) == 3 and re.match(r"^\d+/\d+$", f[1]) and re.match(r"^\d+/\d+$", f[2]):
+            spec["retags"].append((tuple(int(x) for x in f[1].split("/")), tuple(int(x) for x in f[2].split("/"))))
+        else:
+            raise Fail("cat spec: unknown line: %r" % line)
+    return spec
+
+
+def cmd_catset(spec):
+    """Change the CAT state as the spec says, read it back and compare. Prints the state (as catinfo) after the change."""
+    ways, closids, vendor = cat_cpuid()
+    if vendor and vendor != "GenuineIntel":
+        out("TCGEN-CATWARN %s: CAT may not work on this host (no closID entries on ESXi 8.0 U3 EPYC 9175F)" % vendor)
+    if spec["w"] is not None and ways is not None and ways != spec["w"]:
+        raise Fail("the host has %d L3 ways, the profile is for %d ways: nothing was changed" % (ways, spec["w"]))
+    if spec["w"] is not None and ways is None:
+        out("TCGEN-CATWARN the L3 way count of the host could not be read (CPUID leaf 0x10): the profile is for %d ways"
+            % spec["w"])
+    llc = cat_llc()
+    if not llc:
+        raise Fail("no LLC instance under %s: this host shows no CAT nodes. Nothing was changed" % QOS_ROOT)
+    bad = []
+    if spec["reserve"]:
+        for i in llc:
+            for kind in ("rmID", "closID"):
+                for n in (1, 2):
+                    path = "%s/%d/%s/%d/reserved" % (QOS_ROOT, i, kind, n)
+                    if vsi_get(path) == "1":
+                        continue
+                    ok, why = vsi_set(path, 1)
+                    if not ok:
+                        bad.append("llc/%d %s %d reserve: %s" % (i, kind, n, why))
+    for c, m in spec["masks"]:
+        for i in llc:
+            path = "%s/%d/closID/%d/mask" % (QOS_ROOT, i, c)
+            if mask_num(vsi_get(path)) == int(m, 16):
+                continue              # already so: not written (default values of closIDs that are not reserved)
+            ok, why = vsi_set(path, m)
+            if not ok:
+                bad.append("llc/%d closID %d mask %s: %s" % (i, c, m, why))
+    worlds = vcpu_worlds()
+    want = {}
+    for name, r, c in spec["tags"]:
+        ws = worlds.get(name, [])
+        if not ws:
+            bad.append("vm %s: no vCPU world (the VM is not running)" % name)
+        for wid in ws:
+            ok, why = vsi_set("/sched/qos/setID", wid, r, c)
+            if not ok:
+                bad.append("vm %s world %s: setID %d %d: %s" % (name, wid, r, c, why))
+        want[name] = (r, c)
+    retagged = set()
+    for src, dst in spec["retags"]:
+        for name, ws in sorted(worlds.items()):
+            for wid in ws:
+                if world_tag(wid) == src:
+                    ok, why = vsi_set("/sched/qos/setID", wid, dst[0], dst[1])
+                    if not ok:
+                        bad.append("vm %s world %s: setID %d %d: %s" % (name, wid, dst[0], dst[1], why))
+                    retagged.add(name)
+    st = cat_state(sorted(set(want) | retagged))
+    cat_print(st)
+    for c, m in spec["masks"]:
+        for i in llc:
+            got = st["masks"].get((i, c), (None, None))[0]
+            if mask_num(got) != int(m, 16):
+                bad.append("llc/%d closID %d: mask %s read back, %s was set" % (i, c, got, m))
+    for name, tag in sorted(want.items()):
+        tags = st["vms"].get(name, {})
+        off = sum(k for t, k in tags.items() if t != tag)
+        if tags and off:
+            bad.append("vm %s: %d of %d vCPU(s) do not have rmID %d closID %d" % (name, off, sum(tags.values()), tag[0], tag[1]))
+    for src, dst in spec["retags"]:
+        for name in sorted(retagged):
+            left = st["vms"].get(name, {}).get(src, 0)
+            if left:
+                bad.append("vm %s: %d vCPU(s) still have rmID %d closID %d" % (name, left, src[0], src[1]))
+    if bad:
+        for b in bad:
+            out("TCGEN-CATBAD " + b)
+        raise Fail("CAT not fully set: %s" % bad[0])
+    result("catset", "ok: %d LLC instance(s), %d mask(s), %d VM(s) tagged" % (len(llc), len(spec["masks"]), len(want)))
 
 
 def cmd_lpagewait(name, seconds):
@@ -852,9 +1113,18 @@ def main(argv):
             cmd_lpagewait(argv[2], int(argv[3]) if len(argv) == 4 else POWERON_WAIT)
         elif len(argv) == 2 and argv[1] == "snapshot":
             cmd_snapshot(*read_snap_spec(sys.stdin.buffer.read()))
+        elif len(argv) == 2 and argv[1] == "catinfo":
+            data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+            names = [x.split(None, 1)[1].strip() for x in data.decode("ascii", "replace").splitlines()
+                     if x.startswith("vm ") and x.split(None, 1)[1].strip()]
+            cmd_catinfo(names)
+        elif len(argv) == 2 and argv[1] == "catset":
+            spec = read_cat_spec(sys.stdin.buffer.read())
+            lock = take_lock()
+            cmd_catset(spec)
         else:
             out("usage: tcgen_apply.py check | prepare <tag> | poweron <vm> [seconds] | poweroff <vm> [seconds] | lpage <vm> | "
-                "lpagewait <vm> [seconds] | rollback <tag> | snapshot   (spec on stdin)")
+                "lpagewait <vm> [seconds] | rollback <tag> | snapshot | catinfo | catset   (spec on stdin)")
             result("error", "bad arguments")
             return 1
     except Fail as e:

@@ -47,7 +47,12 @@ v2.12 에서 진행 방식을 하나로 합칠 때 D2, D3 의 모니터링 중�
 | D34 | 2026-11-20, W-20261120-12 | "생성기 점프 VM 에 복사 붙여넣기 하면 테스트케이스 이름, 호스트 혹은 VM 명, 시작 시간 , 실행 명령어 모니터링 목록 리스트업되고 확인한 다음 실행되도록하고싶어 확인작업필수" | S 블록을 붙여넣으면 `tcrun start` 가 케이스 목록을 보이고 터미널에서 yes 를 받은 뒤에만 시작 | d34, `test_tcrun` ConfirmTests, `test_seq_blocks_shell` |
 | D35 | 2026-11-20, W-20261120-12 | "출력물에서 VM 명은 그린색이나 노란색으로 표기되도록" | 터미널 출력의 VM 이름(`vm <이름>`)은 초록색. 파일에는 색 글자를 쓰지 않음 | d35, `test_tcrun` ConfirmTests |
 | D36 | 2026-11-20, W-20261120-12 | "Stop으로 멈추고 cancle작업까지 둘다 허고 cancle 없애줘", "삭제하면 trunk status에 없어져야지" | `tcrun stop` 은 진행을 끝내고(다음 확인 시점), crontab 줄을 지우고, 시작된 모니터링을 중지하고, 점프 VM 의 실행 기록을 지운다. 지운 실행은 `tcrun status` 에 나오지 않고 같은 S 블록으로 다시 시작하지 않는다. 접속하지 못한 호스트에 줄이 남은 실행만 status 에 남는다. `tcrun cancel` 은 없다 | d36, `test_tcrun` StopTests |
-| D37 | 2026-11-23, W-20261123-01 | "연속된 잡에서 모니터링.지속할때는 굳이 안끄려고 대신 vm 종료하는경유에는 꺼지겠지 자연스럽게 꺼질거니까 괜찮은데 알림으로 알려쥬는 형탸라면 좋아 알려만주고 넘어가도록", "Stop해서 끄면 모니터링도꺼줘" | 모니터링 중지 칸이 중지 없음인 케이스(plan 의 `NOSTOP` 줄)의 모니터링은 같은 ESX 호스트의 다음 실행이 앞 실행의 줄을 지울 때 중지하지 않고 그 실행의 로그에 NOTE 만 남긴다. `<호스트>.work/monleft` 에 적어 `tcrun status` 가 알리고 `tcrun stop` 이 중지한다. VM 종료 때는 따로 하는 일이 없다 | d03, d37, `test_tcrun` MonitoringTests |
+| D37 | 2026-11-23, W-20261123-03 | "연속된 잡에서 모니터링.지속할때는 굳이 안끄려고 대신 vm 종료하는경유에는 꺼지겠지 자연스럽게 꺼질거니까 괜찮은데 알림으로 알려쥬는 형탸라면 좋아 알려만주고 넘어가도록", "Stop해서 끄면 모니터링도꺼줘" | 모니터링 중지 칸이 중지 없음인 케이스(plan 의 `NOSTOP` 줄)의 모니터링은 같은 ESX 호스트의 다음 실행이 앞 실행의 줄을 지울 때 중지하지 않고 그 실행의 로그에 NOTE 만 남긴다. `<호스트>.work/monleft` 에 적어 `tcrun status` 가 알리고 `tcrun stop` 이 중지한다. VM 종료 때는 따로 하는 일이 없다 | d03, d37, `test_tcrun` MonitoringTests |
+| D38 | 2026-11-23, W-20261123-22 | "cat 은 CPU 마다 way 가 전부 다를 수 있어", "프로파일명에 전체way 를 지정해서 적용할까? ... 적당한거 추천해줘", "우리 h 도 있었지 포함해서 반영 프로파일명에 전체way 수 도 포함 하자" | CAT 프로파일 이름은 `catw<전체 way>p<PVM way>s<SVM way>` 에 `h<n>` 이나 `e<n>` 를 붙인다. 전체 way 가 [CAT 호스트 정보] 의 그 호스트 값과 다르면 생성기가 오류, P 블록이 `[PROBLEM]`, `tcgen_apply.py catset` 은 아무것도 바꾸지 않는다 | d38, `test_seq` CatTests, `test_tcrun` CatTests |
+| D39 | 2026-11-23, W-20261123-22 | "AMD 막지말고 경고만" | AMD 호스트의 CAT 는 막지 않고 경고만 한다(생성기 경고, 진행 로그 WARN). 케이스는 진행한다 | d39, `test_tcrun` CatTests |
+| D40 | 2026-11-23, W-20261123-22 | "cat 을 옵션에서 미적용하면 cat 설정 디폴트로 가게 해저", "확인하는 명령어 복사하면 내가붙여넣어서 확인하고 입력할 수 있도록 해줘", "이건 너무 위험해 처음일지아닐지 알수가없음 내가 확인명령어돌리는걸로해여해" | CAT 칸의 `미적용` 은 [CAT 호스트 정보] 에 사용자가 적은 원복값(`default`, `vm`)으로 되돌린다. 원복값은 사용자가 [확인 블록 복사] 의 블록을 ESX 에서 실행해 읽는다. `tcrun` 은 원래 값을 스스로 저장하지 않는다. [원복 블록 복사] 로 사용자가 직접 되돌릴 수도 있다 | d40, `test_tcrun` CatTests |
+| D41 | 2026-11-23, W-20261123-22 | "생성기에서 테스트 케이스 돌리기전 1,2,3 도 수집해주고 우리 new-configsnapshot 구조 따라서 Ops 에 수집하도록 만들어줘 VM별로 cat 적용" | 구성 스냅샷이 모든 케이스에서 L3 way 수, closID 마스크, VM 의 rmID/closID 를 읽어 csv 의 CAT 구간에 남긴다. Operations 에는 HostSystem 의 `Custom Configuration\|CAT\|<이름>`(set_cat_qos 가 쓰고 New-ConfigSnapshot 이 읽는 이름)과 VM 마다 `Custom Configuration\|CAT\|Role` 등으로 기록한다 | d41, `test_tcrun` CatOpsTests |
+| D42 | 2026-11-23, W-20261123-22 | "UI로 쉽게 적용할 수 있게해주고 다이어그램이나 이미지로 적용 확인 하는 이미지도 보여줬으면 해 그리고 VM이 2개 이상일 수 있음 여러개여도 저장되도록", "cat 설정화면에서 호스트의 numa 수 VM 별 의 numa 0 인지 1인지 0,1인지 0~4 인지 등 입력해두면 UI로 반영할 수 있지않을까?", "이미지로 적용 예시 보여쥬는건 수동으로입력하고 시뮬레이션만 해도 좋아" | 탭 4 의 CAT 칸이 CAT 창을 연다. VM 마다 역할(PVM, SVM)과 NUMA 노드, 호스트 NUMA 노드 수를 적으면 노드마다 way 그림을 그린다(생성기는 VM 의 실제 노드를 읽지 않는다). 역할을 정한 VM 은 여러 대여도 모두 plan 에 들어간다 | d42, `test_seq` CatTests |
 
 사용자가 나중에 바꾼 결정(지금은 적용하지 않음): W-20261116-04 의 VM 을 다시 켠 뒤 10분 대기와 W-20261117-10 의 변경 작업 뒤 30분 대기는 D25 의 결정("변경 뒤 30분 대기 규칙 삭제")으로, W-20261116-12, -13 의 자동 시작과 잡 종료 확인은 D21 로, W-20261116-10 의 테스트 종류는 W-20261116-11(D11)로 바뀌었다.
 
@@ -196,7 +201,8 @@ v2.11 에서 이어지는 규칙은 다음과 같다.
 
 ### 3.5 테스트 케이스 표
 
-- 케이스 행 아래 VM 행. VM 마다 잡, 모니터링, 설정 프로파일을 지정한다. VM 역할 구분(이름)은 두지 않는다.
+- 케이스 행 아래 VM 행. VM 마다 잡, 모니터링, 설정 프로파일을 지정한다. VM 역할 구분(이름)은 두지 않는다. CAT 의 역할(PVM, SVM)은 VM 행의 `cat_role` 에만 두고 CAT 에만 쓴다(v2.17, 0절 D42).
+- CAT(v2.17, 0절 D38~D42): 케이스의 `cat`(빈 값 = 변경 안 함, `미적용` 또는 `default`, 프로파일 이름)과 `cat_numa`(그림의 호스트 NUMA 노드 수), VM 의 `cat_role`, `cat_numa`(그림의 NUMA 노드). 테스트 케이스 CSV 의 `CAT`, `CAT NUMA` 열. 설정의 `cat_hosts`(줄마다 `<호스트> w= numa= sockets= cpu= default= vm=`, `parse_cat_hosts`). 프로파일의 마스크는 `cat_profile` 이 set_cat_qos 와 같게 계산한다. `build_seq` 가 케이스마다 `pc["cat"]` 를 만들고 `plan_text` 가 `CAT`, `CATT`, `CATR` 줄을 쓴다. `sig` 에 CAT 가 들어가므로 CAT 가 앞 케이스와 다른 케이스는 `SEG 1` 이다. 확인 블록과 원복 블록은 `cat_check_block`, `cat_restore_block` 이고 ESX 의 python 으로 실행한다(ASCII). 화면은 `edit_cat`(CAT 창, `cat_sim` 으로 노드별 그림)과 `edit_cat_hosts`([CAT 호스트 정보] 창)다.
 - VM 이름 자동 입력 = ESX 호스트 + `vm_prefix` + 두 자리 번호.
 - 시작 시각 칸(`seq_start`)과 `잡 시작 (환산)` 칸(`seq_at`, 읽기 전용): `table_starts` 가 계산한다. 표를 그릴 때마다 한 번 계산해 `App.seq_ats` 에 둔다. 시:분만 적으면 화면이 날짜를 붙여 저장한다.
 - '적용' 을 체크한 케이스는 생성에서 빠진다. `+간격` 의 기준으로는 쓰인다.
@@ -235,9 +241,9 @@ v2.11 에서 이어지는 규칙은 다음과 같다.
 | `esxssh`, `postsetup` | `esxssh_lines`, `postsetup_lines` | 짧은 파일. 블록에 `printf` 줄로 넣는다. `esxssh` 는 `-o LogLevel=ERROR` 와 작업 폴더의 `known_hosts` 를 쓴다 |
 | `tcrun`, `tcgen_apply.py` | `tcgen_payload.py` | 긴 파일. gzip 뒤 base64 로 넣고 설치 뒤 sha256 을 확인한다 |
 
-`tcrun` 의 하위 명령은 `check <plan>`, `start <plan>`, `run <plan> <esx>`, `status [-a]`, `stop [esx]`, `key`, `version` 이다. `start` 는 S 블록이 쓴다. `cancel` 은 v2.15 에서 없앴다(입력하면 stop 안내를 출력하고 끝 코드 2).
+`tcrun` 의 하위 명령은 `check <plan>`, `start <plan>`, `run <plan> <esx>`, `status [-a]`, `stop [esx]`, `cat <esx>`(v2.17. 읽기만 함), `key`, `version` 이다. `start` 는 S 블록이 쓴다. `cancel` 은 v2.15 에서 없앴다(입력하면 stop 안내를 출력하고 끝 코드 2).
 
-`run` 의 순서: 대기(`queue_wait`), 시작 조건 확인(`host_block`), 앞 실행이 남긴 줄 목록(`open_runs done` → `TAKE`), 케이스마다 `run_case`, 마지막 잡 시작 1분 뒤까지 대기. `run_case` 의 순서: `SEG 1` 이면 `need_change`(비교만), 다르면 잡 시작 `PREP_LEAD_MIN` 전까지 대기 뒤 `take_over`, `apply_settings`, `power_vms`. 같으면 `take_over names`. 이어서 `register_part`(그 케이스와 뒤의 `SEG 0` 케이스를 `register_case` 로 등록하고 `jobs_rows` 로 기록), 남은 `TAKE` 가 있으면 `PREP_LEAD_MIN` 전에 `take_over`. 그 뒤 잡 시작 `SNAP_LEAD_MIN` 전에 `snapshot`.
+`run` 의 순서: 대기(`queue_wait`), 시작 조건 확인(`host_block`), 앞 실행이 남긴 줄 목록(`open_runs done` → `TAKE`), 케이스마다 `run_case`, 마지막 잡 시작 1분 뒤까지 대기. `run_case` 의 순서: `SEG 1` 이면 `need_change`(비교만), 다르면 잡 시작 `PREP_LEAD_MIN` 전까지 대기 뒤 `take_over`, `apply_settings`, `power_vms`. 같으면 `take_over names`. 이어서 `cat_step`(CAT 줄이 있으면 앞 케이스와 다를 때 `PREP_LEAD_MIN` 전까지 기다린 뒤 `cat_apply`. 없으면 이 케이스가 켠 VM(`PV_NEW`)에 `cat_keep` 이 마지막 CAT 의 번호를 다시 준다), `register_part`(그 케이스와 뒤의 `SEG 0` 케이스를 `register_case` 로 등록하고 `jobs_rows` 로 기록), 남은 `TAKE` 가 있으면 `PREP_LEAD_MIN` 전에 `take_over`. 그 뒤 잡 시작 `SNAP_LEAD_MIN` 전에 `snapshot`.
 
 작업 폴더(사용자 요청 2026-11-16 "tcgen 실행 위치 바꿔야되겠어.. 계정홈폴더로하니까 홈폴더 용량제한있음"): 설정 `jump_dir`(비우면 `~/.tcgen`). `jump_dir`, `sh_path` 가 화면의 글과 셸 글(`~/` → `$HOME/`)을 만든다. A 블록은 그 폴더에 설치하고, 폴더가 `~/.tcgen` 이 아니면 `~/.tcgen` 의 `id_esx`, `id_esx.pub`, `vmpw` 를 복사한다(ESX 키 재등록과 비밀번호 재입력을 피함). P, S 블록과 순서 실행의 D 블록도 그 폴더를 쓴다. `tcrun` 은 `$0` 의 폴더를 작업 폴더로 쓰므로 plan 에 폴더를 적지 않는다. 시각 지정(v1.4 방식)은 `~/.tcgen` 그대로다.
 
@@ -260,6 +266,7 @@ ssh: `tcrun` 의 VM 접속과 `esxssh` 는 `-o LogLevel=ERROR`(로그인 배너�
 | `<호스트>.state` | `state=`, `time=`, `case=`, `pos=`, `step=`, `text=` 줄. `tcrun status` 가 읽는다 |
 | `<호스트>.stop` | `tcrun stop` 이 만드는 stop 요청 파일. 진행이 이 파일이 있는지 확인하고 멈춘다 |
 | `<호스트>.work/monleft` | 다음 실행이 줄을 지우면서 중지하지 않고 남겨 둔 중지 없음 케이스의 번호(0절 D37). `tcrun status` 가 알리고 `tcrun stop` 이 그 케이스의 MX, EMX 줄을 실행한 뒤 지운다 |
+| `<호스트>.work/cat.applied`, `cat.last` | 이 실행이 마지막으로 적용한 CAT(`<프로파일>\|<KST 시각>`)와 그 catset spec. `cat_step`, `cat_keep`, 구성 스냅샷의 CAT check 와 Operations 의 `Profile`, `Applied At` 이 읽는다 |
 | `<호스트>.stopping` | `tcrun stop` 이 TERM 을 보내기 전에 만드는 파일. 진행의 `on_signal` 이 끝난 이유를 `sh tcrun stop` 으로 적는다 |
 | `<호스트>.out` | 진행 프로세스의 표준 출력(정상일 때는 비어 있다) |
 | `<호스트>.work/` | 원격에 보낸 셸 글과 받은 출력, 이 진행이 켠 VM 의 준비 완료 시각(`on.<VM>`), `times`(줄이 호스트에 남아 있는 케이스마다 `<케이스 번호> <첫 실행 시각> <잡 시작>`. 줄을 지우지 못한 호스트만 남았으면 넷째 칸에 `vm1,vm2,@esx` 처럼 적는다. 다음 실행과 stop 이 읽는다), `reg.ok`(등록한 케이스 번호), `jobs.done`(등록 기록에 행을 쓴 케이스 번호) |
@@ -271,6 +278,8 @@ ssh: `tcrun` 의 VM 접속과 `esxssh` 는 `-o LogLevel=ERROR`(로그인 배너�
 호스트 자리의 이름은 ESX 호스트 이름이고, ESX 호스트를 적지 않은 케이스는 `noesx` 다.
 
 등록 시각은 `register_case` 에 있다. 잡 = plan 의 `START` 를 분으로 내린 값, 모니터링 시작 = 잡 - `MON_LEAD_MIN`, 모니터링 중지 = plan 의 `MSTOP`. 시각을 계산해 옮기지 않는다. VM 의 crontab 줄은 그 VM 의 현지 시각, ESX 줄은 UTC 로 쓴다(`mk_vmcron`, `mk_esxcron`).
+
+CAT(v2.17): `tcgen_apply.py catinfo`(읽기만 함. 표준 입력의 `vm <이름>` 줄이 없으면 켜진 VM 모두)와 `catset`(spec 줄 `w <way 수>`, `reserve`, `mask <closID> <0x..>`, `tag <vm> <rmID> <closID>`, `retag <rm>/<clos> <rm>/<clos>`). `catset` 은 CPUID 의 way 수가 `w` 와 다르면 아무것도 바꾸지 않는다. 마스크는 모든 LLC instance 에 쓰고 지금 값과 같으면 쓰지 않는다. 바꾼 뒤 다시 읽어 비교하고 다르면 `TCGEN-CATBAD` 줄과 오류로 끝난다. 출력 줄은 `TCGEN-CATHOST ways= closids= llc= vendor= sockets=`, `TCGEN-CATMASK <instance> <closID> <마스크> <예약>`, `TCGEN-CATVM <vm> <vCPU 수> <rm>/<clos>x<수>;...`, `TCGEN-CATWARN <글>` 이다. 스냅샷 spec 의 `cat` 줄이 있으면 `snapshot` 도 같은 줄을 낸다. vsish 노드는 set_cat_qos 와 같다. `tcrun` 의 `snap_cat_rows` 가 csv 의 CAT 구간과 Operations 용 `cat.host`, `cat.vm` 을 만들고 `ops_cat` 이 기록한다. 지표는 `ops_stat`(`/api/resources/<id>/stats`)이다.
 
 ESX 호스트의 `tcgen_apply.py` 명령은 `check`, `prepare <tag>`, `poweron <vm> [초]`, `poweroff <vm> [초]`, `lpage <vm>`, `lpagewait <vm> [초]`, `rollback <tag>`, `snapshot`(읽기만 함. 표준 입력의 `vm <이름>`, `key <vmx 키>` 줄을 받아 VM 설정을 `TCGEN-CFG` 줄로 낸다) 이다. `prepare` 는 값이 다를 때 VM 을 끄고 값을 바꾸기만 한다(켜지 않는다). 켜기는 `tcrun` 의 `power_vms` 가 `poweron`, `lpagewait`, ssh 로그인 확인 순서로 VM 마다 한다. spec 의 `off <vm>` 줄은 `check` 가 전원 비교(`TCGEN-POWER`)에 쓴다. VM 의 crontab 시각 칸은 VM 에서 `date -d @<초>` 로, ESX 의 시각 칸은 점프 VM 에서 UTC 로 만든다.
 
@@ -291,7 +300,7 @@ plan 은 UTF-8 글 파일이고 줄 단위다. 첫 낱말이 종류, 둘째 낱�
 | `ADDR <ESX 호스트> <주소>` | ESX 접속 주소. 없으면 호스트 이름으로 접속 |
 | `CHAIN <ESX 호스트>` | 진행 하나. ESX 호스트를 적지 않은 케이스는 `-` |
 | `RPTH <CSV 한 줄>` | 리포트용 CSV 의 머리글 |
-| `CFGL <이름> <글>` | 구성 스냅샷 csv 의 머리글과 구간 이름(`h1`, `h2`, `time`, `basic`, `adv`, `guest`, `aff`, `ref_esx`, `ref_guest`, `none`). 없으면 `tcrun` 이 영어 글을 쓴다 |
+| `CFGL <이름> <글>` | 구성 스냅샷 csv 의 머리글과 구간 이름(`h1`, `h2`, `time`, `basic`, `adv`, `cat`, `guest`, `aff`, `ref_esx`, `ref_guest`, `none`). 없으면 `tcrun` 이 영어 글을 쓴다 |
 | `OPS HOST <주소>`, `OPS USER <계정>`, `OPS ENC <암호화한 암호>`, `OPS KEY <키>`, `OPS TLS <0 또는 1>` | VCF Operations 기록(설정값 `ops_host`, `ops_user`, `ops_pass_enc`, `ops_enc_key`, `ops_verify_tls`). 주소를 적었을 때만 있다. `tcrun` 의 `ops_login`, `ops_find`, `ops_put`, `ops_snapshot` 이 쓴다 |
 | `LIST <글>` | S 블록의 확인 목록 한 줄(v2.15. `confirm_lines`). ASCII 영어. VM 이름은 `vm <이름>` 으로 적는다. `tcrun start` 가 그대로 보인다 |
 | `GCMD <명령>` | 구성 스냅샷 때 케이스의 켜져 있는 VM 마다 실행할 명령(설정값 `seq_guest_cmd`). 줄 끝까지가 명령이다. 없으면 실행하지 않는다 |
@@ -312,6 +321,9 @@ plan 은 UTF-8 글 파일이고 줄 단위다. 첫 낱말이 종류, 둘째 낱�
 | `OFF <번호> <VM 이름>` | 그 케이스 동안 끌 VM. 같은 이름의 `VM` 줄이 있어야 한다. 없는 VM 은 켠다 |
 | `AH <번호> </구역/옵션>=<값>` | ESX 호스트 옵션 |
 | `AV <번호> <VM 이름> <키>=<값>` | vmx 키. 값이 비면 삭제 |
+| `CAT <번호> <프로파일 또는 default> <way 수> <closID 0 마스크> <closID 1 마스크> <closID 2 마스크>` | 그 케이스의 CAT(v2.17). 마스크는 소문자 16진수 `0x..`. `default` 는 [CAT 호스트 정보] 의 원복값 |
+| `CATT <번호> <VM 이름> <rmID> <closID>` | CAT 역할을 정한 VM(PVM `1 1`, SVM `2 2`). 같은 이름의 `VM` 줄이 있어야 한다 |
+| `CATR <번호> <rm>/<clos> <rm>/<clos>` | `default` 에서만: 앞 번호의 vCPU 를 뒤 번호로 되돌린다(`1/1 0/0`, `2/2 0/0`) |
 | `PAT <번호> <VM 이름> <정규식>` | 그 VM 에서 이 케이스의 줄을 찾는 `grep` 패턴(표식 + `$`) |
 | `MS <번호> <VM 이름> <명령 글>` | 모니터링 시작. 명령 글 = `render_command` 결과 + 표식. 시각 칸은 `tcrun` 이 추가 |
 | `JOB <번호> <VM 이름> <명령 글>` | 잡 |
@@ -337,7 +349,7 @@ python -m unittest discover -s tests -v
 | `test_apply.py` | `tcgen_apply.py` 시험 |
 | `test_user_decisions.py` | 0절의 사용자 결정 시험. 결정된 기능이 빠지거나 바뀌면 실패한다. 실패하면 코드를 고치기 전에 사용자에게 묻는다 |
 | `fake_ops.py` | 가짜 VCF Operations(http). `OpsTests` 가 쓴다. `tcrun` 은 주소에 `http://` 를 적으면 그대로 쓰므로 시험용 코드가 필요 없다(guest_config_push 와 같다) |
-| `test_tcrun.py` | `tcrun` 통합 시험. 가짜 환경의 기본 설정은 모니터링 시작 1분 전, 설정 적용 10분 전, 구성 스냅샷 3분 전, 부팅 대기 5분, 종료 대기 1분이다(시험 시간을 줄이려고). 등록 동작은 `RegisterTests`. 초 단위로 시점을 맞추는 시험은 배속을 낮춘 묶음에서 실행한다: 줄 등록이 첫 시작 시각 가까이에서 일어나는 경우(느린 접속, 멈춘 `crontab` 명령, 시계가 다른 VM, 등록 중 stop)는 3배속의 `SlowRegistrationTests`, 구성 스냅샷의 시점은 6배속의 `SlowClockTests`. 이 시험들은 진행을 시작한 시점이 전제와 다르면 건너뛴다(skip). 가짜 환경의 `login_slow` 는 다음 접속 한 번을, `crontab_slow` 는 다음 `crontab` 명령 한 번을 느리게 한다. VCF Operations 기록은 `OpsTests`(가짜 Operations `fake_ops.py`, curl 을 감싸 인자를 기록) |
+| `test_tcrun.py` | `tcrun` 통합 시험. 가짜 환경의 기본 설정은 모니터링 시작 1분 전, 설정 적용 10분 전, 구성 스냅샷 3분 전, 부팅 대기 5분, 종료 대기 1분이다(시험 시간을 줄이려고). 등록 동작은 `RegisterTests`. 초 단위로 시점을 맞추는 시험은 배속을 낮춘 묶음에서 실행한다: 줄 등록이 첫 시작 시각 가까이에서 일어나는 경우(느린 접속, 멈춘 `crontab` 명령, 시계가 다른 VM, 등록 중 stop)는 3배속의 `SlowRegistrationTests`, 구성 스냅샷의 시점은 6배속의 `SlowClockTests`. 이 시험들은 진행을 시작한 시점이 전제와 다르면 건너뛴다(skip). 가짜 환경의 `login_slow` 는 다음 접속 한 번을, `crontab_slow` 는 다음 `crontab` 명령 한 번을 느리게 한다. VCF Operations 기록은 `OpsTests`(가짜 Operations `fake_ops.py`, curl 을 감싸 인자를 기록). CAT 는 `CatTests`, `CatOpsTests`, `CatDashTests`(가짜 `vsish` 의 CAT 노드와 가짜 `ps` 의 vCPU world. VM 을 켜면 새 world 번호를 쓴다) |
 | `test_seq_blocks_shell.py` | 대화형 tcsh, bash 에 블록 A, P, S 를 붙여넣는 시험 |
 | `fakeenv.py` | 위 세 시험이 쓰는 가짜 환경 |
 | `gui_smoke.py` | 화면 점검(수동 실행). Tk 8.6 이상의 Python 으로 실행한다. `TCGEN_SOFT=1` 을 주면 틀린 점검에서 멈추지 않는다 |

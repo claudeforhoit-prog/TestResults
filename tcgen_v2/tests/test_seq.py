@@ -83,6 +83,135 @@ def gen(cases, run=None, mon=None, prof=None, st=None):
                          now=NOW, write=False, profiles=copy.deepcopy(prof if prof is not None else PROF))
 
 
+HOSTS = "esx01 w=15 numa=2 sockets=2 cpu=Intel default=0x7fff,0x1fff,0x1fff vm=0/0\nesx02 w=16 numa=4 sockets=2 cpu=Intel " \
+        "default=0xffff,0x3fff,0x3fff vm=0/0"
+
+
+def cvm(name, role="", numa="", job="job_a"):
+    v = vm(name, job)
+    v.update(cat_role=role, cat_numa=numa)
+    return v
+
+
+def ccase(name, cat, esx="esx01", vms=None, **kw):
+    c = case(name, esx=esx, vms=vms if vms is not None else [cvm(esx + "ev01", "PVM"), cvm(esx + "ev02", "SVM")], **kw)
+    c["cat"] = cat
+    return c
+
+
+class CatTests(unittest.TestCase):
+    """CAT(v2.17, 사용자 요청 2026-11-23): 프로파일 이름(catw<전체 way>p<PVM>s<SVM>[h|e]), 호스트 정보, plan 줄, 검사, 그림 계산."""
+
+    def test_profile_names_and_masks(self):
+        p, why = core.cat_profile("catw15p13s2")
+        self.assertEqual((p["w"], p["masks"], p["code"]), (15, {0: 0x3, 1: 0x7ffc, 2: 0x3}, 1302))
+        p, why = core.cat_profile("catw16p15s1h1")
+        self.assertEqual(p["masks"], {0: 0x1, 1: 0xfffe, 2: 0x1})
+        self.assertEqual(p["code"], 1501.1)
+        p, why = core.cat_profile("catw15p12s2e1")
+        self.assertEqual(p["masks"], {0: 0x1, 1: 0x7ff8, 2: 0x6}, "e: 시스템이 아래 1 way, SVM 은 그 위 2 way")
+        self.assertEqual(p["code"], 1202.2)
+        for bad in ("catp12s1", "catw15p16s1", "catw15p15s1h2", "catw15p14s2e14", "catw1p1s1", "CATW15P15S1"):
+            self.assertIsNone(core.cat_profile(bad)[0], bad)
+        self.assertIn("catw<전체 way>p<PVM way>s<SVM way>", core.cat_profile("catp12s1")[1])
+
+    def test_values_of_the_cat_column(self):
+        self.assertEqual([core.cat_value(x) for x in ("", "변경 안 함", "-", "미적용", "default", " catw15p15s1 ")],
+                         ["", "", "", "default", "default", "catw15p15s1"])
+        self.assertEqual(core.cat_label("default"), "미적용")
+
+    def test_host_info_lines(self):
+        hosts, errs = core.parse_cat_hosts(HOSTS + "\n# 주석\n\n")
+        self.assertEqual(errs, [])
+        self.assertEqual(hosts["esx02"], {"w": 16, "numa": 4, "sockets": 2, "cpu": "Intel", "default": [0xffff, 0x3fff, 0x3fff],
+                                          "vm": (0, 0)})
+        hosts, errs = core.parse_cat_hosts("esx01 w=15 default=0xffff,0x1,0x1\nesx01 w=x\nbad line=1 x\n")
+        self.assertEqual(len(errs), 5, errs)          # 넓은 마스크, w=x, 같은 호스트 두 번, 모르는 이름, 이름=값 이 아닌 낱말
+        self.assertTrue(any("15 way 보다 넓음" in e for e in errs), errs)
+        self.assertTrue(any("두 번" in e for e in errs), errs)
+
+    def test_plan_lines_for_profiles_roles_and_default(self):
+        res = gen([ccase("a1", "catw15p13s2"), ccase("a2", "catw15p13s2"), ccase("a3", "미적용", vms=[cvm("esx01ev01")]),
+                   ccase("b1", "catw16p15s1", esx="esx02", vms=[cvm("esx02ev01", "PVM", "0,1"), cvm("esx02ev02", "PVM", "2-3"),
+                                                               cvm("esx02ev03", "SVM")])],
+                  st=settings(cat_hosts=HOSTS))
+        self.assertEqual(res["errors"], [])
+        plan = res["plan"].split("\n")
+        self.assertEqual([x for x in plan if x.split(" ")[0] in ("CAT", "CATT", "CATR")], [
+            "CAT 001 catw15p13s2 15 0x3 0x7ffc 0x3", "CATT 001 esx01ev01 1 1", "CATT 001 esx01ev02 2 2",
+            "CAT 002 catw15p13s2 15 0x3 0x7ffc 0x3", "CATT 002 esx01ev01 1 1", "CATT 002 esx01ev02 2 2",
+            "CAT 003 default 15 0x7fff 0x1fff 0x1fff", "CATR 003 1/1 0/0", "CATR 003 2/2 0/0",
+            "CAT 004 catw16p15s1 16 0x1 0xfffe 0x1", "CATT 004 esx02ev01 1 1", "CATT 004 esx02ev02 1 1", "CATT 004 esx02ev03 2 2"])
+        self.assertEqual([x for x in plan if x.startswith("SEG ")], ["SEG 001 1", "SEG 002 0", "SEG 003 1", "SEG 004 1"])
+        self.assertIn("   CAT: catw15p13s2 (15 way). PVM way 14~2, SVM way 1~0, 시스템 way 1~0", res["plan_view"])
+        self.assertIn("     - PVM: esx02ev01, esx02ev02", res["plan_view"])
+        self.assertIn("   CAT: 미적용 (CAT 호스트 정보의 원복값 closID 0 0x7fff, 1 0x1fff, 2 0x1fff 로 되돌림. VM 번호 1/1, 2/2 는 0/0 로)",
+                      res["plan_view"])
+        listed = [x for x in plan if x.startswith("LIST ") and " CAT " in x]
+        self.assertTrue(any("CAT catw16p15s1 (16 ways): PVM vm esx02ev01, vm esx02ev02; SVM vm esx02ev03" in x for x in listed), listed)
+
+    def test_checks_of_the_generator(self):
+        st = settings(cat_hosts=HOSTS)
+        res = gen([ccase("a1", "catw16p15s1")], st=st)
+        self.assertTrue(any("catw16p15s1 는 16 way 용인데 [CAT 호스트 정보] 의 esx01 는 15 way" in e for e in res["errors"]), res["errors"])
+        res = gen([ccase("a1", "미적용")], st=settings(cat_hosts=""))
+        self.assertTrue(any("CAT 칸이 미적용이면" in e for e in res["errors"]), res["errors"])
+        res = gen([ccase("a1", "catw15p15s1", esx="")], st=st)
+        self.assertTrue(any("BM 서버" in e for e in res["errors"]), res["errors"])
+        res = gen([ccase("a1", "catx")], st=st)
+        self.assertTrue(any("CAT 칸:" in e for e in res["errors"]), res["errors"])
+        res = gen([ccase("a1", "catw15p15s1", vms=[cvm("esx01ev01")])], st=st)
+        self.assertEqual(res["errors"], [])
+        self.assertTrue(any("CAT 역할(PVM, SVM)을 정한 VM 이 없음" in w for w in res["warnings"]), res["warnings"])
+        res = gen([ccase("a1", "catw15p15s1")], st=settings(cat_hosts="esx01 w=15 cpu=AMD"))
+        self.assertEqual(res["errors"], [], "AMD 는 막지 않는다")
+        self.assertTrue(any("AMD CPU" in w for w in res["warnings"]), res["warnings"])
+        res = gen([case("a1")], st=settings(cat_hosts="broken line"))
+        self.assertEqual(res["errors"], [], "CAT 를 쓰지 않으면 호스트 정보의 형식 오류로 막지 않는다")
+
+    def test_case_without_cat_has_no_cat_lines(self):
+        res = gen([case("a1")], st=settings(cat_hosts=HOSTS))
+        self.assertEqual([x for x in res["plan"].split("\n") if x.split(" ")[0] in ("CAT", "CATT", "CATR")], [])
+
+    def test_simulation_by_numa_node(self):
+        vms = [{"name": "p1", "cat_role": "PVM", "cat_numa": "0"}, {"name": "p2", "cat_role": "PVM", "cat_numa": "1"},
+               {"name": "s1", "cat_role": "SVM", "cat_numa": "0,1"}, {"name": "x", "cat_role": "", "cat_numa": ""},
+               {"name": "bad", "cat_role": "PVM", "cat_numa": "5"}]
+        nodes, errs = core.cat_sim(None, vms, 2)
+        self.assertEqual(nodes, [{"node": 0, "pvm": ["p1"], "svm": ["s1"], "other": ["x"]},
+                                 {"node": 1, "pvm": ["p2"], "svm": ["s1"], "other": ["x"]}])
+        self.assertEqual(len(errs), 1)
+        self.assertEqual(core.cat_numa_nodes("0-3", 4), ([0, 1, 2, 3], ""))
+        self.assertIsNone(core.cat_numa_nodes("3-1", 4)[0])
+
+    def test_check_and_restore_blocks_are_ascii_python(self):
+        for block in (core.cat_check_block(),
+                      core.cat_restore_block("esx01", core.parse_cat_hosts(HOSTS)[0]["esx01"])):
+            self.assertTrue(all(ord(ch) < 128 for ch in block))
+            body = block.split("<< 'TCCAT'\n", 1)[1].rsplit("TCCAT\n", 1)[0]
+            compile(body, "block", "exec")
+        r = core.cat_restore_block("esx01", core.parse_cat_hosts(HOSTS)[0]["esx01"])
+        self.assertIn("if ways != 15:", r)
+        self.assertIn("(0, '0x7fff'), (1, '0x1fff'), (2, '0x1fff')", r)
+        with self.assertRaises(ValueError):
+            core.cat_restore_block("esx09", {"w": 15})
+
+    def test_case_file_keeps_cat_and_roles(self):
+        c = ccase("a1", "catw15p13s2", vms=[cvm("esx01ev01", "PVM", "0"), cvm("esx01ev02", "SVM", "0,1")])
+        c["cat_numa"] = "2"
+        d = tempfile.mkdtemp()
+        try:
+            for name in ("cases.json", "cases.csv"):
+                path = os.path.join(d, name)
+                core.save_cases(d, [c], path)
+                back = core.load_cases(d, path)
+                self.assertEqual(back[0]["cat"], "catw15p13s2", name)
+                self.assertEqual(back[0]["cat_numa"], "2", name)
+                self.assertEqual([(v["cat_role"], v["cat_numa"]) for v in back[0]["vms"]], [("PVM", "0"), ("SVM", "0,1")], name)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class ProfileTextTests(unittest.TestCase):
     def test_plain_and_vmx_lines(self):
         items, errs = core.parse_profile_text('sched.mem.pin = "TRUE"\nnuma.nodeAffinity=0,1\n  sched.cpu.units  =  "mhz"  \n', "VM")
@@ -472,7 +601,7 @@ class PlanTests(unittest.TestCase):
         t2 = int(time.mktime(dt.datetime(2026, 11, 16, 18, 0).timetuple()))
         tx = int(time.mktime(dt.datetime(2026, 11, 17, 4, 0).timetuple()))      # 잡 시작 16:00 + 최대 대기 12:00
         want = """TCGEN-PLAN 2
-VER 2.16
+VER 2.17
 RUNID 20261116-143000
 LOGDIR /data/log
 GEN 2026-11-16 14:30:00
@@ -492,6 +621,7 @@ CFGL h2 항목
 CFGL time 수집 시각
 CFGL basic VM 기본 정보
 CFGL adv vm advanced config
+CFGL cat CAT
 CFGL guest Guest OS
 CFGL aff CPU affinity
 CFGL ref_esx 기준 시각 (ESX 호스트 조회)
@@ -734,7 +864,7 @@ class SettingsAndDataTests(unittest.TestCase):
         return snap
 
     def test_names_differ_from_v1(self):
-        self.assertEqual(core.VERSION, "2.16")
+        self.assertEqual(core.VERSION, "2.17")
         for k in self.keys:
             os.environ.pop(k, None)
         self.assertEqual(os.path.basename(core.default_data_dir()), "tcgen2_data")
@@ -1315,11 +1445,13 @@ class CaseFileTests(unittest.TestCase):
         self.assertEqual((first["적용"], first["케이스 이름"], first["ESX 호스트"], first["모니터링"], first["설정"], first["최대 대기"],
                           first["모니터링 중지"], first["잡 종료 (리포트)"], first["시작 시각 (순서 실행)"]),
                          ("예", "spr-base", "spr01", "host_mon", "ht_wholecore_1", "12:00", "직접 입력", "2026-11-20 11:50:00", "10:00"))
-        self.assertEqual(rows[0][-3:], ["시작 시각 (순서 실행)", "전원", "모니터링 중지 (적용 때 고정)"],
+        self.assertEqual(rows[0][-5:], ["시작 시각 (순서 실행)", "전원", "모니터링 중지 (적용 때 고정)", "CAT", "CAT NUMA"],
                          "새 열은 맨 뒤 (이 열이 없는 예전 파일도 읽힌다)")
-        old = "\r\n".join(",".join(r[:-3]) for r in csv.reader(io.StringIO(core.cases_to_csv([case("old-file")])))) + "\r\n"
+        old = "\r\n".join(",".join(r[:-5]) for r in csv.reader(io.StringIO(core.cases_to_csv([case("old-file")])))) + "\r\n"
         self.assertEqual(core.cases_from_csv(old)[0]["seq_start"], "", "시작 시각 열이 없는 파일은 자동으로 읽는다")
         self.assertEqual(core.cases_from_csv(old)[0]["vms"][0]["power"], "on", "전원 열이 없는 파일의 VM 은 켬")
+        self.assertEqual((core.cases_from_csv(old)[0]["cat"], core.cases_from_csv(old)[0]["vms"][0]["cat_role"]), ("", ""),
+                         "CAT 열이 없는 파일(v2.16 까지)은 CAT 를 바꾸지 않는 케이스로 읽는다")
         self.assertEqual([dict(zip(rows[0], r))["전원"] for r in rows[1:5]], ["", "켬", "켬", "끔"], "케이스 행은 비우고 VM 행은 켬, 끔")
         self.assertEqual(want[0]["vms"][2]["power"], "off")
         v1 = dict(zip(rows[0], rows[2]))
@@ -1345,7 +1477,7 @@ class CaseFileTests(unittest.TestCase):
         self.assertEqual([(c["name"], c["applied"], c["esx_profiles"]) for c in got], [("c1", True, ["p1", "p2"]), ("c2", False, [])],
                          "열 순서가 달라도 머리글 이름으로 읽고, 모르는 열과 빈 줄은 건너뜀")
         self.assertEqual(got[0]["vms"], [{"name": "vm1", "job": "job_a", "monitors": [], "end_ref": False, "profiles": ["a;b", "c"],
-                                          "power": "on"}],
+                                          "power": "on", "cat_role": "", "cat_numa": ""}],
                          "이름에 ; 이 있으면 JSON 목록으로 적고 읽는다")
         self.assertEqual(core._join_names(["a;b", "c"]), '["a;b", "c"]')
         self.assertEqual(core.cases_from_csv(""), [])
@@ -1571,7 +1703,8 @@ class JumpFileTests(unittest.TestCase):
                 self.assertEqual(getattr(node.args, "posonlyargs", []), [])
             if isinstance(node, ast.Import):
                 for a in node.names:
-                    self.assertIn(a.name, ("json", "os", "re", "shutil", "signal", "subprocess", "sys", "time"), "표준 라이브러리만")
+                    self.assertIn(a.name, ("json", "os", "re", "shutil", "signal", "struct", "subprocess", "sys", "time"),
+                                  "표준 라이브러리만(struct 는 v2.17 CAT 의 CPUID 제조사 글)")
         self.assertNotIn("ImportFrom", [type(n).__name__ for n in ast.walk(tree)])
         self.assertNotRegex(payload.APPLY_PY, r"subprocess\.run\(|capture_output|text=True|\.removeprefix\(|\bnonlocal\b")
 

@@ -38,6 +38,11 @@ RID = "20261120-100000"
 CHANGE_CALLS = ("power.shutdown", "power.off", "power.on", "reload", " set ")       # ESX 명령 가운데 설정이나 전원을 변경하는 명령
 
 
+def root(props, prefix):
+    """Operations 속성 가운데 prefix 로 시작하는 것만."""
+    return dict((k, v) for k, v in props.items() if k.startswith(prefix))
+
+
 def epoch(text):
     return dt.datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=fakeenv.KST).timestamp()
 
@@ -2381,8 +2386,8 @@ class CheckTests(TcrunBase):
         self.assertEqual(e.tcrun("version"), (0, core.VERSION + "\n"))
         rc, out = e.tcrun()
         self.assertEqual(rc, 2)
-        self.assertIn("usage: sh %s/tcrun check <plan> | start <plan> | run <plan> <esx> | status [-a] | stop [esx] | key | version"
-                      % e.tcgen, out)
+        self.assertIn("usage: sh %s/tcrun check <plan> | start <plan> | run <plan> <esx> | status [-a] | stop [esx] | cat <esx> | key | "
+                      "version" % e.tcgen, out)
         self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
         self.assertEqual(e.tcrun("stop")[1].strip(), "nothing to stop: tcrun status shows no run")
         self.assertEqual(e.tcrun("stop", "-x"), (2, "tcrun stop: bad ESX host name: -x\n"))
@@ -2633,7 +2638,10 @@ class SlowRegistrationTests(TcrunBase):
         self.assertTrue(raw.startswith("\ufeff") and "\r\n" in raw, "엑셀에서 열리는 UTF-8(BOM), CR+LF")
         self.assertEqual(rows[0], ["구분", "항목", "esx01ev01", "esx01ev02"])
         self.assertEqual(rows[1][:2], ["수집 시각", ""])
-        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "VM 기본 정보", "vm advanced config", "Guest OS", "CPU affinity"])
+        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "VM 기본 정보", "vm advanced config", "CAT", "Guest OS",
+                                                       "CPU affinity"], "v2.17: CAT 상태는 vm advanced config 다음 구분")
+        self.assertEqual((t[("CAT", "L3 ways")], t[("CAT", "profile")]), (["15", "15"], ["(not set by this run)"] * 2),
+                         "CAT 를 쓰지 않는 실행도 CAT 상태를 읽어 남긴다(사용자 요청 2026-11-23)")
         self.assertEqual(t[("VM 기본 정보", "기준 시각 (ESX 호스트 조회)")], [rows[1][2]] * 2)
         self.assertEqual((t[("VM 기본 정보", "power state")], t[("VM 기본 정보", "cpu")], t[("VM 기본 정보", "memory (GB)")],
                           t[("VM 기본 정보", "cores per socket / sockets")], t[("VM 기본 정보", "latency sensitivity")]),
@@ -2878,7 +2886,7 @@ class OpsTests(TcrunBase):
         self.assertEqual(rc, 0, self.ctx(out))
         self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:25:00"), epoch("2026-11-20 10:35:00")],
                          "잡은 적은 시각에 시작" + self.ctx(out))
-        vmp = self.ops.props["vm-esx01ev01"]
+        vmp = root(self.ops.props["vm-esx01ev01"], "Custom Configuration|VM|")
         self.assertEqual(sorted(vmp), sorted("Custom Configuration|VM|" + k for k in (
             "sched.mem.lpage.enable1GPage", "sched.mem.pin", "sched.mem.prealloc", "sched.mem.prealloc.pinnedMainMem",
             "sched.swap.vmxSwapEnabled", "numa.vcpu.preferHT", "numa.vcpu.maxPerVirtualNode", "monitor_control.halt_in_monitor",
@@ -2886,7 +2894,8 @@ class OpsTests(TcrunBase):
             "config_snapshot 의 키와 설정 프로파일의 키(프로파일에 있는 sched.mem.pin 포함). CPU affinity 키는 보내지 않는다")
         self.assertEqual(vmp["Custom Configuration|VM|sched.mem.pin"], "TRUE")
         self.assertEqual(vmp["Custom Configuration|VM|vpmc.enable"], "(없음)", "vmx 에 없는 키는 스냅샷 csv 와 같은 글")
-        self.assertEqual(self.ops.props["host-esx01.lab.local"], {"Custom Configuration|Host|Numa.LocalityWeightActionAffinity": "0"},
+        self.assertEqual(root(self.ops.props["host-esx01.lab.local"], "Custom Configuration|Host|"),
+                         {"Custom Configuration|Host|Numa.LocalityWeightActionAffinity": "0"},
                          "호스트 객체는 이름이 <ESX 호스트>.<도메인> 이어도 찾는다")
         self.assertNotIn("vm-esx01ev02", self.ops.props)
         self.assertEqual(self.ops.logins, [("admin", "LOCAL"), ("admin", "LOCAL")], "케이스마다 한 번 로그인")
@@ -2934,7 +2943,8 @@ class OpsTests(TcrunBase):
         self.wait_state("done", seconds=900)
         p.wait(timeout=60)
         log = self.log()
-        self.assertEqual(self.ops.props["host-esx01.lab.local"], {"Custom Configuration|Host|Numa.LocalityWeightActionAffinity": "55"},
+        self.assertEqual(root(self.ops.props["host-esx01.lab.local"], "Custom Configuration|Host|"),
+                         {"Custom Configuration|Host|Numa.LocalityWeightActionAffinity": "55"},
                          "호스트에서 읽은 값을 기록하고, 읽지 못한 옵션은 기록하지 않는다")
         self.assertIn("config snapshot: VCF Operations: esx esx01: 1 host option(s) written (Custom Configuration|Host)", log)
         self.assertIn("1 of 2 host option(s) of the case not read on esx esx01 and not written to VCF Operations;", log)
@@ -2949,10 +2959,11 @@ class OpsTests(TcrunBase):
         e.start_cron()
         rc, out = e.tcrun("run", plan, "esx01", timeout=600)
         self.assertEqual(rc, 0, self.ctx(out))
-        keys = sorted(k.split("|")[-1] for k in self.ops.props["vm-esx01ev01"])
+        keys = sorted(k.split("|")[-1] for k in root(self.ops.props["vm-esx01ev01"], "Custom Configuration|VM|"))
         self.assertEqual(len(keys), 11, keys)
         self.assertNotIn("sched.mem.pin", keys)
-        self.assertNotIn("host-esx01.lab.local", self.ops.props, "호스트 옵션이 없는 케이스는 호스트 객체에 기록하지 않는다")
+        self.assertEqual(root(self.ops.props.get("host-esx01.lab.local", {}), "Custom Configuration|Host|"), {},
+                         "호스트 옵션이 없는 케이스는 호스트 객체에 호스트 옵션을 기록하지 않는다(CAT 상태는 v2.17 부터 기록)")
 
     def test_login_failure_is_a_warning_and_the_case_goes_on(self):
         e = self.e
@@ -3275,6 +3286,300 @@ class StopRuleTests(TcrunBase):
         self.assertEqual(self.mon_words("esx01ev01"), [["start", "g"], ["stop", "g"]], "VM 은 다시 켜진 뒤 10:26 에 중지 줄 실행")
         stops = [t for h, t, line in cron.fired if " stop " in line and "mon.sh" in line]
         self.assertEqual(sorted(set(stops)), [epoch("2026-11-20 10:26:00")], cron.fired)
+
+CAT_HOSTS = "esx01 w=15 numa=2 sockets=2 cpu=Intel default=0x7fff,0x1fff,0x1fff vm=0/0"
+
+
+def cat_vm(name, job, role, **kw):
+    v = vm(name, job, **kw)
+    v["cat_role"] = role
+    return v
+
+
+def cat_case(name, vms, cat, **kw):
+    c = case(name, vms, **kw)
+    c["cat"] = cat
+    return c
+
+
+class CatBase(TcrunBase):
+    def gen_cat(self, cases, **over):
+        over.setdefault("cat_hosts", CAT_HOSTS)
+        return self.gen(cases, **over)
+
+    def vm_tags(self, name, esx="esx01"):
+        """그 VM 의 vCPU world 마다 (rmID, closID): 가짜 ps 가 보이는 지금의 world 와 가짜 호스트의 번호."""
+        out = subprocess.run([os.path.join(self.e.fakebin, "esxps")], env=dict(os.environ, FAKE_ESX_HOME=self.e.esx_dir(esx)),
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout
+        cat = self.e.cat(esx)
+        tags, dflt = cat.get("tags", {}), cat.get("default_tag", [0, 0])
+        return [tuple(tags.get(f[0], dflt)) for f in (x.split() for x in out.splitlines())
+                if len(f) >= 3 and f[2].startswith("vmx-vcpu-") and f[2].split(":", 1)[1] == name]
+
+    def cat_lines(self, res):
+        return [x for x in res["plan"].split("\n") if x.split(" ")[0] in ("CAT", "CATT", "CATR")]
+
+
+class CatTests(CatBase):
+    """CAT(Intel RDT L3 cache allocation). 사용자 요청 2026-11-23 "cat profile 적용도 해줘", "VM이 2개 이상일 수 있음 여러개여도
+    저장되도록", "cat 을 옵션에서 미적용하면 cat 설정 디폴트로 가게 해저", "AMD 막지말고 경고만", "생성기에서 테스트 케이스 돌리기전
+    1,2,3 도 수집해주고": 케이스의 CAT 칸과 VM 의 CAT 역할로 plan 에 CAT, CATT, CATR 줄이 들어간다. tcrun 은 설정과 VM 전원 다음에
+    마스크를 모든 LLC instance 에 쓰고 VM 의 vCPU 에 rmID/closID 를 준다. 구성 스냅샷이 CAT 상태(L3 way 수, 마스크, VM 의 번호)를
+    읽어 csv 에 남긴다."""
+
+    def test_profile_on_every_llc_instance_and_default_puts_back_the_host_values(self):
+        e = self.e
+        self.two_vms()
+        roles = lambda: [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")]
+        c1 = cat_case("k1", roles(), "catw15p13s2", seq_start="10:14")
+        c2 = cat_case("k2", roles(), "catw15p13s2", seq_start="+0:10")
+        c3 = cat_case("k3", [vm("esx01ev01", "job_a"), vm("esx01ev02", "job_a")], "미적용", seq_start="+0:20")
+        res, plan = self.gen_cat([c1, c2, c3])
+        self.assertEqual(self.cat_lines(res), [
+            "CAT 001 catw15p13s2 15 0x3 0x7ffc 0x3", "CATT 001 esx01ev01 1 1", "CATT 001 esx01ev02 2 2",
+            "CAT 002 catw15p13s2 15 0x3 0x7ffc 0x3", "CATT 002 esx01ev01 1 1", "CATT 002 esx01ev02 2 2",
+            "CAT 003 default 15 0x7fff 0x1fff 0x1fff", "CATR 003 1/1 0/0", "CATR 003 2/2 0/0"])
+        self.assertEqual([x for x in res["plan"].split("\n") if x.startswith("SEG ")], ["SEG 001 1", "SEG 002 0", "SEG 003 1"],
+                         "CAT 가 같은 케이스는 앞 케이스와 함께 등록, 다른 케이스는 따로")
+        cron = e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"),
+                         [epoch("2026-11-20 10:14:00"), epoch("2026-11-20 10:24:00"), epoch("2026-11-20 10:44:00")], "잡은 적은 시각에 시작")
+        self.assert_order(log, [
+            "CAT: catw15p13s2 is set at 2026-11-20 10:04:00 (10 min before the job start 2026-11-20 10:14)",
+            "CAT catw15p13s2, case k1, esx esx01, read back from the host (L3 15 ways, LLC instances 0,1, CPU GenuineIntel)",
+            "way".ljust(18) + "".join("%3d" % k for k in range(14, -1, -1)),
+            "closID 1  PVM       #  #  #  #  #  #  #  #  #  #  #  #  #  .  .   0x7ffc  vm esx01ev01 (8 vCPU)",
+            "closID 2  SVM       .  .  .  .  .  .  .  .  .  .  .  .  .  #  #   0x3  vm esx01ev02 (8 vCPU)",
+            "closID 0  system    .  .  .  .  .  .  .  .  .  .  .  .  .  #  #   0x3",
+            "CAT catw15p13s2 set on esx esx01 for case k1: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged",
+            "registered: case k1", "registered: case k2",
+            "config snapshot: CAT catw15p13s2: L3 15 ways, LLC instances 2 (0,1), clos0=0x3 clos1=0x7ffc clos2=0x3. Check: PASS",
+            "==== case k3", "CAT: default is set at 2026-11-20 10:34:00",
+            "closID 1  PVM       .  .  #  #  #  #  #  #  #  #  #  #  #  #  #   0x1fff",
+            "CAT default set on esx esx01 for case k3: 2 LLC instance(s), 3 mask(s), 0 VM(s) tagged",
+            "config snapshot: CAT default: L3 15 ways, LLC instances 2 (0,1), clos0=0x7fff clos1=0x1fff clos2=0x1fff. Check: PASS"])
+        self.assertNotIn("WARN", log)
+        self.assertTrue(all(ord(ch) < 128 for ch in log), "로그는 ASCII")
+        self.assertGreaterEqual(self.log_time("CAT catw15p13s2 set on esx"), epoch("2026-11-20 10:04:00"), "잡 시작 10분 전부터")
+        self.assertGreaterEqual(self.log_time("CAT default set on esx"), epoch("2026-11-20 10:34:00"),
+                                "CAT 가 다른 케이스는 앞 케이스의 잡이 끝날 수 있게 그 케이스의 잡 시작 10분 전에 바꾼다")
+        self.assertEqual(len([x for x in log.splitlines() if " set on esx esx01 " in x]), 2, "k2 는 k1 과 같은 CAT: 다시 쓰지 않는다")
+        for llc in (0, 1):
+            self.assertEqual(e.cat_masks("esx01", llc), {0: "0x7fff", 1: "0x1fff", 2: "0x1fff"}, "미적용: 호스트 정보의 원복값")
+        self.assertEqual(set(self.vm_tags("esx01ev01") + self.vm_tags("esx01ev02")), {(0, 0)}, "VM 번호도 원복값")
+        self.assertEqual(e.cat("esx01")["reserved"].get("0/closID/1"), 1, "예약은 풀지 않는다(원복 블록과 같음)")
+        raw, rows, t = self.snap("001", "k1")
+        self.assertEqual(t[("CAT", "profile")], ["catw15p13s2", "catw15p13s2"])
+        self.assertEqual(t[("CAT", "L3 ways")], ["15", "15"])
+        self.assertEqual(t[("CAT", "LLC instances")], ["2 (0,1)", "2 (0,1)"])
+        self.assertEqual(t[("CAT", "closID 1 mask (PVM)")], ["0x7ffc", "0x7ffc"])
+        self.assertEqual(t[("CAT", "check")], ["PASS", "PASS"])
+        self.assertEqual(t[("CAT", "role")], ["PVM", "SVM"])
+        self.assertEqual(t[("CAT", "rmID/closID of the vCPUs")], ["1/1 x8", "2/2 x8"])
+        self.assertEqual(t[("CAT", "L3 ways of the VM")], ["0x7ffc (13 ways)", "0x3 (2 ways)"])
+        groups = [r[0] for r in rows[1:] if r[0]]
+        self.assertEqual(groups[groups.index("CAT") - 1], "vm advanced config", "CAT 구분은 vm advanced config 다음")
+        raw, rows, t = self.snap("003", "k3")
+        self.assertEqual(t[("CAT", "profile")], ["default", "default"])
+        self.assertEqual(t[("CAT", "role")], ["-", "-"])
+        self.assertEqual(t[("CAT", "rmID/closID of the vCPUs")], ["0/0 x8", "0/0 x8"])
+
+    def test_case_without_cat_gives_vms_it_powered_on_their_numbers_again(self):
+        """CAT 칸이 빈(변경 안 함) 케이스가 설정 변경으로 VM 을 다시 켜면, 새 vCPU world 에 이 실행의 마지막 CAT 번호를 다시 준다
+        (VM 을 다시 켜면 번호가 사라진다. New-ConfigSnapshot 도 이 경우를 'tags lost' 로 적는다)."""
+        e = self.e
+        self.two_vms()
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")], "catw15p13s2",
+                      seq_start="10:14")
+        c2 = case("k2", [vm("esx01ev01", "job_a", profiles=["pin"]), vm("esx01ev02", "job_a")], seq_start="+0:16")
+        res, plan = self.gen_cat([c1, c2])
+        self.assertEqual([x for x in self.cat_lines(res) if x.startswith("CAT ")], ["CAT 001 catw15p13s2 15 0x3 0x7ffc 0x3"])
+        e.start_cron()
+        p = e.tcrun_bg("run", plan, "esx01")
+        self.wait_log("CAT catw15p13s2 set on esx esx01 for case k1", seconds=600)
+        first = self.vm_tags("esx01ev01")
+        self.assertEqual(set(first), {(1, 1)})
+        self.wait_state("done", seconds=900)
+        p.wait(timeout=60)
+        log = self.log()
+        self.assert_order(log, [
+            "==== case k2", "VM power: done. Powered on by this case: esx01ev01 esx01ev02",
+            "CAT: case k2 has no CAT of its own and powered on esx01ev01 esx01ev02: their vCPUs get the numbers of the last CAT of "
+            "this run (catw15p13s2) again",
+            "CAT catw15p13s2: numbers given again on esx esx01: 2 LLC instance(s), 0 mask(s), 2 VM(s) tagged",
+            "registered: case k2",
+            "config snapshot: CAT catw15p13s2: L3 15 ways, LLC instances 2 (0,1), clos0=0x3 clos1=0x7ffc clos2=0x3. Check: PASS"])
+        self.assertNotIn("WARN", log)
+        self.assertEqual(set(self.vm_tags("esx01ev01")), {(1, 1)}, "다시 켠 VM 의 새 world 에도 PVM 번호")
+        self.assertEqual(set(self.vm_tags("esx01ev02")), {(2, 2)})
+        self.assertEqual(e.cat_masks("esx01", 1), {0: "0x3", 1: "0x7ffc", 2: "0x3"})
+        raw, rows, t = self.snap("002", "k2")
+        self.assertEqual(t[("CAT", "role")], ["PVM", "SVM"])
+        self.assertEqual(t[("CAT", "check")], ["PASS", "PASS"])
+
+    def test_way_mismatch_is_a_warning_and_nothing_is_changed(self):
+        """호스트의 L3 way 수와 프로파일의 way 수가 다르면 catset 이 아무것도 바꾸지 않는다. tcrun 은 WARN 을 남기고 케이스를 진행한다.
+        구성 스냅샷의 check 는 FAIL."""
+        e = self.e
+        self.two_vms()
+        e.set_cat("esx01", ways=16)
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM")], "catw15p15s1", seq_start="10:14")
+        res, plan = self.gen_cat([c1], cat_hosts="")
+        cron = e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assertIn("WARN CAT catw15p15s1 of case k1 NOT set on esx esx01: the host has 16 L3 ways, the profile is for 15 ways: "
+                      "nothing was changed. The case goes on", log)
+        self.assertIn("WARN CAT before the job of case k1: FAIL: the CAT of this case was not set (see the log). The case goes on", log)
+        self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:14:00")], "케이스는 진행")
+        self.assertEqual(e.cat_masks("esx01", 0), {0: "0xffff", 1: "0x3fff", 2: "0x3fff"}, "아무것도 바꾸지 않음")
+        self.assertEqual(set(self.vm_tags("esx01ev01")), {(0, 0)})
+        raw, rows, t = self.snap("001", "k1")
+        self.assertEqual(t[("CAT", "profile")], ["catw15p15s1 NOT set"])
+        self.assertEqual(t[("CAT", "L3 ways")], ["16"])
+        self.assertEqual(self.results()[0]["status"], "registered")
+
+    def test_amd_host_is_a_warning_only(self):
+        """AMD 호스트(ESXi 8.0 U3 의 EPYC 에는 closID, rmID 항목이 없었음): 생성기는 경고만 하고, tcrun 은 WARN 을 남기고 진행한다."""
+        e = self.e
+        self.two_vms()
+        e.set_cat("esx01", vendor="AuthenticAMD", noclos=True, ways=16)
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM")], "catw16p15s1", seq_start="10:14")
+        res, plan = self.gen_cat([c1], cat_hosts="esx01 w=16 cpu=AMD")
+        self.assertTrue([w for w in res["warnings"] if "AMD CPU" in w], res["warnings"])
+        cron = e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assertIn("WARN AuthenticAMD: CAT may not work on this host", log)
+        self.assertIn("WARN CAT catw16p15s1 of case k1 NOT set on esx esx01: CAT not fully set:", log)
+        self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:14:00")], "케이스는 진행")
+
+    def test_check_shows_the_cat_state_and_a_way_mismatch_is_a_problem(self):
+        """점검(P 블록): CAT 를 쓰는 ESX 호스트의 지금 CAT 상태를 그림으로 보이고(읽기만), 프로파일의 way 수가 호스트와 다르면 [PROBLEM]."""
+        e = self.e
+        self.two_vms()
+        e.set_cat("esx01", ways=16)
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")], "catw15p13s2",
+                      seq_start="10:30")
+        c2 = cat_case("k2", [cat_vm("esx01ev01", "job_a", "PVM")], "catw16p15s1", seq_start="10:50")
+        res, plan = self.gen_cat([c1, c2], cat_hosts="")
+        before = e.cat("esx01")
+        rc, out = e.tcrun("check", plan)
+        self.assertIn("[ok] esx esx01: CAT state now (read only. The cases below set it):", out)
+        self.assertIn("CAT of esx esx01 now (L3 16 ways, LLC instances 0,1, CPU GenuineIntel)", out)
+        self.assertIn("[PROBLEM] case k1: CAT catw15p13s2 is for 15 L3 ways, esx esx01 has 16. In tcgen choose a profile for 16 "
+                      "ways (catw16...) in the CAT column, or correct [CAT host info], and generate again", out)
+        self.assertIn("[ok] CAT: catw16p15s1 (PVM vm esx01ev01). Set after the settings and VM power of the case (10 min before the "
+                      "job start when it differs from the case before)", out)
+        self.assertEqual(e.cat("esx01"), before, "점검은 CAT 를 바꾸지 않는다")
+        self.assertNotIn("catset", "\n".join(e.esx_calls("esx01")))
+
+    def test_tcrun_cat_shows_the_state_of_a_host(self):
+        """tcrun cat <ESX 호스트>: 읽기만. 지금의 CAT 상태를 그림과 목록(LLC instance 마다 closID 0-3 마스크, VM 의 번호)으로."""
+        e = self.e
+        self.two_vms()
+        e.set_cat("esx01", masks={"1/1": "0x7ff8"})
+        before = e.cat("esx01")
+        rc, out = e.tcrun("cat", "esx01")
+        self.assertEqual(rc, 0, out)
+        for word in ("CAT of esx esx01 now (read only) (L3 15 ways, LLC instances 0,1, CPU GenuineIntel)",
+                     "closID 0  system    #  #  #  #  #  #  #  #  #  #  #  #  #  #  #   0x7fff  vm esx01ev01 (8 vCPU), vm esx01ev02 (8 vCPU)",
+                     "NOTE other masks on llc/1 (tcrun cat <esx> lists every instance)",
+                     "llc/0 closID 0: mask 0x7fff, reserved 1", "llc/1 closID 1: mask 0x7ff8, reserved 0",
+                     "vm esx01ev01: 8 vCPU(s), rmID/closID 0/0 x8"):
+            self.assertIn(word, out)
+        self.assertEqual(e.cat("esx01"), before, "읽기만 한다")
+        rc, out = e.tcrun("cat", "bad;name")
+        self.assertEqual(rc, 2)
+        self.assertIn("usage: sh", out)
+
+
+class CatOpsTests(CatBase):
+    """CAT 상태의 VCF Operations 기록(사용자 요청 2026-11-23 "우리 new-configsnapshot 구조 따라서 Ops 에 수집하도록 만들어줘
+    VM별로 cat 적용"): 호스트 객체에는 set_cat_qos 가 쓰고 New-ConfigSnapshot 이 읽는 이름(Custom Configuration|CAT|Profile,
+    Masks, LLC Instances, Tagging, Applied At)과 Topology, Verify, L3 Ways. VM 객체에는 Role, Tagged vCPUs, L3 Ways, Profile.
+    이 실행이 CAT 를 바꿨으면 set_cat_qos 처럼 지표 Custom Metrics|Config|Cat_Profile_Code 도 기록한다."""
+
+    def setUp(self):
+        TcrunBase.setUp(self)
+        self.ops = fake_ops.FakeOps(user="admin", password="pw", vms=["esx01ev01", "esx01ev02"], hosts=["esx01"]).start()
+
+    def tearDown(self):
+        self.ops.stop()
+        TcrunBase.tearDown(self)
+
+    def ops_settings(self):
+        enc, key = core.ops_encrypt("pw")
+        return dict(ops_host=self.ops.base, ops_user="admin", ops_pass_enc=enc, ops_enc_key=key)
+
+    def test_cat_state_is_written_with_the_names_of_set_cat_qos(self):
+        e = self.e
+        self.two_vms()
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")], "catw15p13s2",
+                      seq_start="10:14")
+        res, plan = self.gen_cat([c1], **self.ops_settings())
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        cat = dict((k.split("|", 2)[2], v) for k, v in root(self.ops.props["host-esx01"], "Custom Configuration|CAT|").items())
+        self.assertRegex(cat.pop("Applied At"), r"^2026-11-20 10:0[4-9]:\d\d KST$", "set_cat_qos 와 같은 KST 시각 형식")
+        self.assertEqual(cat, {"Profile": "catw15p13s2", "Topology": "PVM 1, SVM 1", "LLC Instances": "2 (0,1)",
+                               "Masks": "clos0=0x3 clos1=0x7ffc clos2=0x3", "Tagging": "PVM esx01ev01 8/8; SVM esx01ev02 8/8",
+                               "Verify": "PASS", "L3 Ways": "15"})
+        self.assertEqual(self.ops.stats.get("host-esx01"), {"Custom Metrics|Config|Cat_Profile_Code": 1302})
+        for name, want in (("esx01ev01", {"Role": "PVM", "Tagged vCPUs": "1/1 x8", "L3 Ways": "0x7ffc (13 ways)", "Profile": "catw15p13s2"}),
+                           ("esx01ev02", {"Role": "SVM", "Tagged vCPUs": "2/2 x8", "L3 Ways": "0x3 (2 ways)", "Profile": "catw15p13s2"})):
+            got = dict((k.split("|", 2)[2], v) for k, v in root(self.ops.props["vm-" + name], "Custom Configuration|CAT|").items())
+            self.assertEqual(got, want, name)
+        self.assertIn("config snapshot: VCF Operations: esx esx01: 8 CAT properties written (Custom Configuration|CAT)", log)
+        self.assertIn("config snapshot: VCF Operations: esx esx01: metric Cat_Profile_Code 1302 written", log)
+        self.assertNotIn("WARN", log)
+
+    def test_state_only_when_this_run_did_not_set_cat(self):
+        """CAT 칸이 빈 실행: 지금 상태(LLC Instances, Masks, Tagging, L3 Ways)만 기록한다. Profile, Applied At 과 지표는 그대로 둔다
+        (set_cat_qos 가 남긴 기록을 덮지 않는다)."""
+        e = self.e
+        self.two_vms()
+        c1 = case("k1", [vm("esx01ev01", "job_a")], seq_start="10:10")
+        res, plan = self.gen_cat([c1], cat_hosts="", **self.ops_settings())
+        self.assertEqual(self.cat_lines(res), [])
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        self.assertEqual(rc, 0, self.ctx(out))
+        cat = dict((k.split("|", 2)[2], v) for k, v in root(self.ops.props["host-esx01"], "Custom Configuration|CAT|").items())
+        self.assertEqual(cat, {"LLC Instances": "2 (0,1)", "Masks": "clos0=0x7fff clos1=0x1fff clos2=0x1fff",
+                               "Tagging": "esx01ev01 0/0x8", "L3 Ways": "15"})
+        self.assertNotIn("host-esx01", self.ops.stats)
+        self.assertIn("config snapshot: CAT not set by this run: L3 15 ways", self.log())
+
+
+class CatDashTests(CatBase):
+    """dash 로 실행한 tcrun 의 CAT 단계와 tcrun cat."""
+    DASH = True
+
+    def test_profile_under_dash(self):
+        e = self.e
+        self.two_vms()
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")], "catw15p14s1h1",
+                      seq_start="10:14")
+        res, plan = self.gen_cat([c1])
+        self.assertEqual(self.cat_lines(res)[0], "CAT 001 catw15p14s1h1 15 0x1 0x7ffe 0x1")
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assertIn("CAT catw15p14s1h1 set on esx esx01 for case k1: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged", log)
+        self.assertNotIn("WARN", log)
+        self.assertEqual(e.cat_masks("esx01", 1), {0: "0x1", 1: "0x7ffe", 2: "0x1"})
+        rc, out = e.tcrun("cat", "esx01")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("closID 1  PVM       #  #  #  #  #  #  #  #  #  #  #  #  #  #  .   0x7ffe  vm esx01ev01 (8 vCPU)", out)
 
 
 if __name__ == "__main__":

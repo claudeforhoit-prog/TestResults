@@ -40,7 +40,7 @@ import shutil
 import sys
 import time
 
-VERSION = "2.16"
+VERSION = "2.17"
 KST_TO_UTC = dt.timedelta(hours=9)
 CHUNK = 100            # 붙여넣는 글 한 줄에 담는 명령 조각 길이(문자 수)
 NONE_JOB = "(없음)"
@@ -67,6 +67,8 @@ CASE_DEFAULTS = {
     "seq_start": "",       # 순서 실행: 잡을 시작할 시각. '10:00', '2026-11-20 10:00:00', '+8:00'(앞 케이스 시작 + 8시간), '자동'(앞 케이스가
                            # 끝난 뒤). 빈 값은 core 에서는 자동과 같고, 화면(tcgen_app)은 잡이 있는 케이스의 빈 값을 '입력 필요' 로 보이며 생성하지 않는다
     "applied_stop": "",    # 시각 지정: 적용 체크한 케이스의 자동 모니터링 중지 시각을 고정해 둔 값(freeze_applied). 적용 체크를 끄면 지운다
+    "cat": "",             # CAT(v2.17): 빈 값 = 변경 안 함, catw<W>p<P>s<S>[h<H>|e<E>] = 그 프로파일 적용, default = 미적용(원복값으로 되돌림)
+    "cat_numa": "",        # CAT 그림(시뮬레이션)에만 쓰는 호스트의 NUMA 노드 수. 비우면 CAT 호스트 정보의 값, 그것도 없으면 2
 }
 DEFAULT_CASE_DIR = "testcases"
 DEFAULT_RECORD = "test_record.csv"
@@ -87,6 +89,8 @@ DEFAULT_SETTINGS = {
                                # N분 뒤부터 잡 시작 (0 = 기다리지 않음). v2.9 까지는 기본 10분이고 VM 을 켠 경우만 기다렸다
     "seq_snap_gap_min": 5,     # 순서 실행: 구성 스냅샷이 끝나고 N분 뒤부터 잡 시작 (0 = 기다리지 않음)
     "seq_snap_lead_min": 10,   # 순서 실행: 구성 스냅샷을 잡 시작 N분 전에 읽는다 (0 = 케이스의 준비가 끝나는 대로. v2.10 까지의 동작)
+    "cat_hosts": "",           # CAT 호스트 정보(v2.17): 호스트마다 한 줄 "esx01 w=15 numa=2 sockets=2 cpu=Intel default=0x7fff,0x1fff,0x1fff vm=0/0"
+                               # (ESX 확인 블록의 마지막 줄). w 는 L3 way 수, default 는 closID 0, 1, 2 의 원복값, vm 은 VM vCPU 의 원복 rmID/closID
     "seq_guest_cmd": "",       # 순서 실행: 구성 스냅샷 때 케이스의 켜져 있는 VM 마다 실행할 명령(게스트 구성을 VCF Operations 에
                                # 기록하는 스크립트). 비우면 실행하지 않는다
     "ops_host": "",            # VCF Operations 주소(이름이나 IP). 비우면 Operations 에 기록하지 않는다
@@ -203,7 +207,7 @@ def load_settings(base):
         except (TypeError, ValueError):
             s[k] = DEFAULT_SETTINGS[k]
     for k in ("record_csv", "log_dir", "vm_user", "vm_prefix", "jump_log_dir", "esx_addr", "seq_guest_cmd",
-              "ops_host", "ops_user", "ops_pass_enc", "ops_enc_key"):
+              "ops_host", "ops_user", "ops_pass_enc", "ops_enc_key", "cat_hosts"):
         s[k] = "" if s.get(k) is None else str(s[k])
     s["ops_verify_tls"] = bool(s.get("ops_verify_tls"))
     # v2.10 (사용자 2026-11-17 "변경작업은 30분혹은 그 이상 이전에 수행"): 예전 판이 저장한 파일에 예전 기본값 10분이 그대로 있으면
@@ -340,15 +344,17 @@ def _clean_vm(v):
     power = "" if v.get("power") is None else str(v.get("power")).strip().lower()
     return {"name": "" if v.get("name") is None else str(v.get("name")).strip(),
             "job": job or NONE_JOB, "monitors": _names(v.get("monitors")), "end_ref": bool(v.get("end_ref", False)),
-            "profiles": _names(v.get("profiles")), "power": "off" if power in ("off", "끔") else "on"}
+            "profiles": _names(v.get("profiles")), "power": "off" if power in ("off", "끔") else "on",
+            "cat_role": cat_role_of(v.get("cat_role")), "cat_numa": _one_line(v.get("cat_numa"))}
 
 
 def _clean_case(c):
     d = {"applied": bool(c.get("applied", False))}
     for k in ("name", "esx", "interval", "start", "stop_mode", "stop_time", "desc", "group", "end_time", "max_wait", "seq_start",
-              "applied_stop"):
+              "applied_stop", "cat", "cat_numa"):
         v = c.get(k, CASE_DEFAULTS[k])
         d[k] = "" if v is None else str(v)
+    d["cat"] = cat_value(d["cat"])
     if d["stop_mode"] not in ("auto", "manual", "none"):
         d["stop_mode"] = "auto"
     if not d["applied"]:
@@ -371,7 +377,7 @@ def _clean_case(c):
 # 테스트 케이스 CSV: 화면의 [다른 이름으로 저장] 이 만드는 형식. 케이스 행 아래에 그 케이스의 VM 행이 온다.
 CASE_CSV_HEADER = ["구분", "적용", "케이스 이름", "설명", "ESX 호스트", "VM 이름", "잡", "모니터링", "설정", "최대 대기", "테스트 그룹",
                    "종료 기준 VM", "간격", "잡 시작", "모니터링 중지", "모니터링 중지 시각", "잡 종료 (리포트)", "시작 시각 (순서 실행)",
-                   "전원", "모니터링 중지 (적용 때 고정)"]
+                   "전원", "모니터링 중지 (적용 때 고정)", "CAT", "CAT NUMA"]
 STOP_LABELS = {"auto": "자동", "manual": "직접 입력", "none": "중지 없음"}
 CSV_TRUE = ("예", "Y", "YES", "1", "TRUE", "V", "O")
 
@@ -407,10 +413,12 @@ def cases_to_csv(cases):
         c = _clean_case(c)
         w.writerow(["케이스", "예" if c["applied"] else "", c["name"], c["desc"], c["esx"], "", "", _join_names(c["esx_monitors"]),
                     _join_names(c["esx_profiles"]), c["max_wait"], c["group"], "", c["interval"], c["start"],
-                    STOP_LABELS[c["stop_mode"]], c["stop_time"], c["end_time"], c["seq_start"], "", c["applied_stop"]])
+                    STOP_LABELS[c["stop_mode"]], c["stop_time"], c["end_time"], c["seq_start"], "", c["applied_stop"],
+                    c["cat"], c["cat_numa"]])
         for v in c["vms"]:
             w.writerow(["VM", "", "", "", "", v["name"], v["job"], _join_names(v["monitors"]), _join_names(v["profiles"]), "", "",
-                        "기준" if v["end_ref"] else "", "", "", "", "", "", "", POWER_LABELS[v["power"]], ""])
+                        "기준" if v["end_ref"] else "", "", "", "", "", "", "", POWER_LABELS[v["power"]], "",
+                        v["cat_role"], v["cat_numa"]])
     return buf.getvalue()
 
 
@@ -439,13 +447,15 @@ def cases_from_csv(text):
                         "esx_profiles": _split_names(cell(r, "설정")), "max_wait": cell(r, "최대 대기"), "group": cell(r, "테스트 그룹"),
                         "interval": cell(r, "간격"), "start": cell(r, "잡 시작"), "stop_mode": stop_by_label.get(sm, sm or "auto"),
                         "stop_time": cell(r, "모니터링 중지 시각"), "end_time": cell(r, "잡 종료 (리포트)"),
-                        "seq_start": cell(r, "시작 시각 (순서 실행)"), "applied_stop": cell(r, "모니터링 중지 (적용 때 고정)")})
+                        "seq_start": cell(r, "시작 시각 (순서 실행)"), "applied_stop": cell(r, "모니터링 중지 (적용 때 고정)"),
+                        "cat": cell(r, "CAT"), "cat_numa": cell(r, "CAT NUMA")})
         elif kind == "VM":
             if not out:
                 raise ValueError("데이터 %d번째 행: 케이스 행보다 VM 행이 먼저 나옴" % n)
             out[-1]["vms"].append({"name": cell(r, "VM 이름"), "job": cell(r, "잡") or NONE_JOB, "monitors": _split_names(cell(r, "모니터링")),
                                    "power": cell(r, "전원"),
-                                   "profiles": _split_names(cell(r, "설정")), "end_ref": cell(r, "종료 기준 VM") != ""})
+                                   "profiles": _split_names(cell(r, "설정")), "end_ref": cell(r, "종료 기준 VM") != "",
+                                   "cat_role": cell(r, "CAT"), "cat_numa": cell(r, "CAT NUMA")})
         else:
             raise ValueError("데이터 %d번째 행: 구분 칸은 '케이스' 또는 'VM' 이어야 함 ('%s')" % (n, cell(r, "구분")))
     return [_clean_case(c) for c in out]
@@ -543,7 +553,8 @@ def new_vm(name=""):
 def new_case(esx="", start="", count=2, prefix="ev"):
     return {"applied": False, "name": "", "esx": esx, "vms": [new_vm(vm_name(esx, k + 1, prefix)) for k in range(count)],
             "esx_monitors": [], "interval": "", "start": start, "stop_mode": "auto", "stop_time": "",
-            "desc": "", "group": "", "end_time": "", "esx_profiles": [], "max_wait": "", "seq_start": "", "applied_stop": ""}
+            "desc": "", "group": "", "end_time": "", "esx_profiles": [], "max_wait": "", "seq_start": "", "applied_stop": "",
+            "cat": "", "cat_numa": ""}
 
 
 def rename_vms_for_esx(c, old, new, prefix="ev"):
@@ -1767,6 +1778,315 @@ def append_csv(path, header, rows, backup_dir=None, now=None):
     return added, keep
 
 
+# ------------------------------------------------------------------ CAT 프로파일 (v2.17)
+# 사용자 요청 2026-11-23 "cat profile 적용도 해줘", "프로파일명에 전체 way 수도 포함하자", "우리 h 도 있었지 포함해서 반영",
+# "VM별로 cat 적용", "원복 설정을 확인하는 명령어 만들어주면", "AMD 막지말고 경고만".
+# 이름이 곧 설정이다: catw<W>p<P>s<S>[h<H>|e<E>]. W = 그 호스트의 L3 way 수. 마스크는 set_cat_qos(perfscript) 와 같다:
+#   PVM(closID 1) = 위쪽 P way. SVM(closID 2) = 아래쪽 S way. 시스템(closID 0) = SVM 구간을 함께 씀, h<H> 는 그 구간의 아래 H way 만,
+#   e<E> 는 맨 아래 E way 를 따로 쓰고 SVM 은 그 위 S way.
+CAT_DEFAULT = "default"                 # 케이스의 CAT 칸: 미적용 (CAT 호스트 정보의 원복값으로 되돌림)
+CAT_RE = re.compile(r"^catw(\d+)p(\d+)s(\d+)(?:h(\d+)|e(\d+))?$")
+CAT_ROLES = ("PVM", "SVM")
+CAT_TAG = {"PVM": (1, 1), "SVM": (2, 2)}  # VM vCPU 의 rmID, closID (set_cat_qos 와 같음)
+CAT_HOST_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s+(.*)$")
+
+
+def cat_value(text):
+    """케이스 CAT 칸의 값: '' (변경 안 함), 'default' (미적용), 그 밖에는 적은 글 그대로(검사는 cat_profile)."""
+    t = (text or "").strip()
+    if t in ("미적용", "default", "DEFAULT", "none"):
+        return CAT_DEFAULT
+    if t in ("변경 안 함", "-"):
+        return ""
+    return t
+
+
+def cat_label(value):
+    """화면에 보일 CAT 칸의 글."""
+    v = cat_value(value)
+    return "미적용" if v == CAT_DEFAULT else v
+
+
+def cat_role_of(text):
+    t = (text or "").strip().upper()
+    return t if t in CAT_ROLES else ""
+
+
+def cat_profile(name):
+    """CAT 프로파일 이름을 푼다: ({"name", "w", "p", "s", "h", "e", "masks": {0: 시스템, 1: PVM, 2: SVM}, "code"}, "") 또는 (None, 오류)."""
+    m = CAT_RE.match((name or "").strip())
+    if not m:
+        return None, ("CAT 프로파일 이름은 catw<전체 way>p<PVM way>s<SVM way> 에 h<H> 나 e<E> 를 붙인 형식 (예: catw15p15s1, "
+                      "catw16p15s1h1, catw15p12s2e1): '%s'" % name)
+    w, p, s = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    h, e = int(m.group(4) or 0), int(m.group(5) or 0)
+    if not 2 <= w <= 32:
+        return None, "%s: 전체 way(w) 는 2~32: %d" % (name, w)
+    if not 1 <= p <= w or not 1 <= s <= w:
+        return None, "%s: PVM way(p), SVM way(s) 는 1~%d" % (name, w)
+    if m.group(4) is not None and not 1 <= h <= s:
+        return None, "%s: h 는 1~SVM way(%d)" % (name, s)
+    if m.group(5) is not None and (e < 1 or s + e > w):
+        return None, "%s: e 는 1 이상이고 s+e 는 전체 way(%d) 이하" % (name, w)
+    pvm = ((1 << p) - 1) << (w - p)
+    if e:
+        sys_m, svm = (1 << e) - 1, ((1 << s) - 1) << e
+    elif h:
+        sys_m, svm = (1 << h) - 1, (1 << s) - 1
+    else:
+        svm = (1 << s) - 1
+        sys_m = svm
+    code = p * 100 + s + 0.1 * h + 0.2 * e
+    return {"name": name.strip(), "w": w, "p": p, "s": s, "h": h, "e": e, "masks": {0: sys_m, 1: pvm, 2: svm},
+            "code": round(code, 1)}, ""
+
+
+def cat_sig(pc):
+    cs = pc.get("cat")
+    if not cs:
+        return None
+    return (cs["name"], cs["w"], tuple(sorted(cs["masks"].items())), tuple(cs["tags"]), tuple(cs["retags"]))
+
+
+def cat_list_line(cs):
+    """S 블록 확인 목록의 CAT 줄(ASCII. VM 이름은 'vm <이름>')."""
+    if cs["name"] == CAT_DEFAULT:
+        return "CAT default: back to closID 0, 1, 2 masks 0x%x 0x%x 0x%x of [CAT host info]" % (
+            cs["masks"][0], cs["masks"][1], cs["masks"][2])
+    roles = []
+    for role, tag in (("PVM", CAT_TAG["PVM"]), ("SVM", CAT_TAG["SVM"])):
+        names = [vm for vm, r, cl in cs["tags"] if (r, cl) == tag]
+        if names:
+            roles.append("%s %s" % (role, ", ".join("vm " + x for x in names)))
+    return "CAT %s (%d ways)%s" % (cs["name"], cs["w"], (": " + "; ".join(roles)) if roles else ": no VM role")
+
+
+def cat_view_lines(cs):
+    """실행 계획 보기(탭 5)의 CAT 줄."""
+    if cs["name"] == CAT_DEFAULT:
+        return ["   CAT: 미적용 (CAT 호스트 정보의 원복값 closID 0 0x%x, 1 0x%x, 2 0x%x 로 되돌림. VM 번호 1/1, 2/2 는 %d/%d 로)"
+                % (cs["masks"][0], cs["masks"][1], cs["masks"][2], cs["retags"][0][1][0], cs["retags"][0][1][1])]
+    w = cs["w"]
+    out = ["   CAT: %s (%d way). PVM %s, SVM %s, 시스템 %s" % (
+        cs["name"], w, cat_ways_text(cs["masks"][1], w), cat_ways_text(cs["masks"][2], w), cat_ways_text(cs["masks"][0], w))]
+    for role, tag in (("PVM", CAT_TAG["PVM"]), ("SVM", CAT_TAG["SVM"])):
+        names = [vm for vm, r, cl in cs["tags"] if (r, cl) == tag]
+        if names:
+            out.append("     - %s: %s" % (role, ", ".join(names)))
+    if not cs["tags"]:
+        out.append("     - CAT 역할을 정한 VM 없음 (마스크만 바뀜)")
+    return out
+
+
+def cat_ways_text(mask, w):
+    """마스크가 허용하는 way 범위: 'way 14~1', 'way 0'."""
+    ws = [k for k in range(w) if mask >> k & 1]
+    if not ws:
+        return "way 없음"
+    return "way %d" % ws[0] if len(ws) == 1 else "way %d~%d" % (max(ws), min(ws))
+
+
+def parse_cat_hosts(text):
+    """CAT 호스트 정보: 줄마다 '<호스트> w=15 numa=2 sockets=2 cpu=Intel default=0x7fff,0x1fff,0x1fff vm=0/0'.
+    ({호스트: {"w", "numa", "sockets", "cpu", "default": [0, 1, 2 의 마스크] 또는 None, "vm": (rm, clos) 또는 None}}, 오류 목록)."""
+    hosts, errors = {}, []
+    for n, raw in enumerate((text or "").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = CAT_HOST_RE.match(line)
+        if not m:
+            errors.append("CAT 호스트 정보 %d번째 줄: 첫 낱말은 ESX 호스트 이름: '%s'" % (n, line))
+            continue
+        host, rest = m.group(1), m.group(2)
+        info = {"w": None, "numa": None, "sockets": None, "cpu": "", "default": None, "vm": None}
+        for word in rest.split():
+            k, sep, v = word.partition("=")
+            if not sep:
+                errors.append("CAT 호스트 정보 %d번째 줄: '%s' 는 이름=값 이 아님" % (n, word))
+                continue
+            if k in ("w", "numa", "sockets"):
+                if not v.isdigit() or int(v) < 1:
+                    errors.append("CAT 호스트 정보 %d번째 줄: %s 는 1 이상의 정수: '%s'" % (n, k, v))
+                    continue
+                info[k] = int(v)
+            elif k == "cpu":
+                info["cpu"] = v
+            elif k == "default":
+                ms = v.split(",")
+                if len(ms) != 3 or not all(re.match(r"^0x[0-9a-fA-F]+$", x) and int(x, 16) > 0 for x in ms):
+                    errors.append("CAT 호스트 정보 %d번째 줄: default 는 closID 0, 1, 2 의 마스크 3개 (예: 0x7fff,0x1fff,0x1fff): '%s'"
+                                  % (n, v))
+                    continue
+                info["default"] = [int(x, 16) for x in ms]
+            elif k == "vm":
+                mm = re.match(r"^(\d+)/(\d+)$", v)
+                if not mm:
+                    errors.append("CAT 호스트 정보 %d번째 줄: vm 은 rmID/closID (예: 0/0): '%s'" % (n, v))
+                    continue
+                info["vm"] = (int(mm.group(1)), int(mm.group(2)))
+            else:
+                errors.append("CAT 호스트 정보 %d번째 줄: 모르는 이름 '%s' (w, numa, sockets, cpu, default, vm)" % (n, k))
+        if info["w"] and info["default"] and any(x >> info["w"] for x in info["default"]):
+            errors.append("CAT 호스트 정보 %d번째 줄: default 마스크가 %d way 보다 넓음" % (n, info["w"]))
+        if host in hosts:
+            errors.append("CAT 호스트 정보 %d번째 줄: 호스트 '%s' 가 두 번 나옴" % (n, host))
+        hosts[host] = info
+    return hosts, errors
+
+
+def cat_numa_nodes(text, numa):
+    """VM 의 NUMA 노드 입력('0', '1', '0,1', '0-3', 빈 값 = 모든 노드)을 노드 번호 목록으로. 범위 밖이나 틀린 글이면 (None, 오류)."""
+    t = (text or "").strip()
+    if not t:
+        return list(range(numa)), ""
+    nodes = []
+    for part in t.replace(" ", "").split(","):
+        m = re.match(r"^(\d+)(?:-(\d+))?$", part)
+        if not m:
+            return None, "NUMA 노드는 0, 1, 0,1, 0-3 처럼 적음: '%s'" % t
+        a, b = int(m.group(1)), int(m.group(2) if m.group(2) is not None else m.group(1))
+        if b < a:
+            return None, "NUMA 노드 범위가 거꾸로임: '%s'" % part
+        nodes += range(a, b + 1)
+    bad = [k for k in nodes if k >= numa]
+    if bad:
+        return None, "NUMA 노드 %s 은(는) 호스트의 노드 수 %d 보다 큼" % (", ".join(str(x) for x in sorted(set(bad))), numa)
+    return sorted(set(nodes)), ""
+
+
+def cat_sim(prof, vms, numa):
+    """CAT 그림(시뮬레이션): 노드마다 {"node", "pvm": [VM], "svm": [VM], "other": [VM]}. vms: [{"name", "cat_role", "cat_numa"}].
+    VM 의 NUMA 입력이 틀리면 그 VM 은 errors 에 적고 빼낸다. prof 가 없어도(미적용, 변경 안 함) 노드와 VM 은 보인다."""
+    nodes = [{"node": k, "pvm": [], "svm": [], "other": []} for k in range(numa)]
+    errors = []
+    for v in vms:
+        name = (v.get("name") or "").strip()
+        if not name:
+            continue
+        got, why = cat_numa_nodes(v.get("cat_numa"), numa)
+        if got is None:
+            errors.append("VM %s: %s" % (name, why))
+            continue
+        role = cat_role_of(v.get("cat_role"))
+        for k in got:
+            nodes[k]["pvm" if role == "PVM" else "svm" if role == "SVM" else "other"].append(name)
+    return nodes, errors
+
+
+# ESX 호스트의 SSH 창에 붙여넣는 CAT 확인 블록(읽기만 함). 사용자 요청 2026-11-23 "확인 명령어에 초기 원복값 및 전체 way, w 값 확인 가능".
+# 명령과 vsish 노드는 set_cat_qos(perfscript) 와 tcgen_apply.py 의 catinfo 와 같다. 마지막 줄을 [CAT 호스트 정보] 에 붙여넣는다
+CAT_CHECK_PY = r"""import re, socket, struct, subprocess
+def run(a):
+    try:
+        p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return p.communicate()[0].decode("utf-8", "replace"), p.returncode
+    except OSError:
+        return "", 1
+Q = "/sched/qos/resources/llc"
+def get(path):
+    t, rc = run(["vsish", "-e", "get", path])
+    return t.strip() if rc == 0 else "-"
+ways = clos = None
+vendor = ""
+for line in run(["esxcli", "hardware", "cpu", "cpuid", "raw", "list", "-c", "0"])[0].splitlines():
+    f = line.split()
+    if len(f) >= 6 and f[0].lower().startswith("0x"):
+        try:
+            v = [int(x, 16) for x in f[:6]]
+        except ValueError:
+            continue
+        if v[0] == 0 and v[1] == 0:
+            vendor = struct.pack("<III", v[3], v[5], v[4]).decode("ascii", "replace")
+        if v[0] == 0x10 and v[1] == 1:
+            ways, clos = (v[2] & 31) + 1, (v[5] & 0xffff) + 1
+m = re.search(r"CPU Packages\s*:\s*(\d+)", run(["esxcli", "hardware", "cpu", "global", "get"])[0])
+sockets = m.group(1) if m else "-"
+t, rc = run(["vsish", "-e", "ls", Q + "/"])
+llc = sorted(int(x.strip("/")) for x in t.split() if x.strip("/").isdigit()) if rc == 0 else []
+cpu = "Intel" if vendor == "GenuineIntel" else "AMD" if vendor == "AuthenticAMD" else (vendor or "-")
+print("L3 CAT ways: %s   closIDs: %s   CPU: %s   sockets: %s   LLC instances: %d (%s)" % (
+    ways or "-", clos or "-", vendor or "-", sockets, len(llc), " ".join(str(i) for i in llc)))
+first = {}
+for i in llc:
+    cells = []
+    for c in range(4):
+        mk, rs = get("%s/%d/closID/%d/mask" % (Q, i, c)), get("%s/%d/closID/%d/reserved" % (Q, i, c))
+        cells.append("closID %d mask %s reserved %s" % (c, mk, rs))
+        if i == llc[0]:
+            first[c] = (mk, rs)
+    print("llc/%d  %s" % (i, " | ".join(cells)))
+worlds = {}
+for line in run(["ps"])[0].splitlines():
+    f = line.split()
+    if len(f) >= 3 and f[0].isdigit():
+        mm = re.match(r"^vmx-vcpu-\d+:(.+)$", f[2])
+        if mm:
+            worlds.setdefault(mm.group(1), []).append(f[0])
+tags = {}
+for name in sorted(worlds):
+    seen = {}
+    for w in worlds[name]:
+        s = get("/sched/Vcpus/%s/stats/summaryStats" % w)
+        r, c = re.search(r"rmID\s*:\s*(\d+)", s), re.search(r"closID\s*:\s*(\d+)", s)
+        k = "%s/%s" % (r.group(1) if r else "-", c.group(1) if c else "-")
+        seen[k] = seen.get(k, 0) + 1
+        tags[k] = tags.get(k, 0) + 1
+    print("vm %s: %d vCPU  rmID/closID %s" % (name, len(worlds[name]), ", ".join("%s x%d" % x for x in sorted(seen.items()))))
+notes = []
+if vendor and vendor != "GenuineIntel":
+    notes.append("NOTE %s: ESXi 8.0 U3 on AMD EPYC showed no closID entries. CAT may not work here" % vendor)
+if any(first.get(c, ("-", "0"))[1] == "1" for c in (1, 2)):
+    notes.append("NOTE closID 1 or 2 is reserved: CAT looks applied now. The masks below may not be the default")
+if len(tags) > 1:
+    notes.append("NOTE the vCPUs have more than one rmID/closID: CAT looks applied now")
+for n in notes:
+    print(n)
+host = socket.gethostname().split(".")[0]
+dflt = ",".join(first.get(c, ("-", ""))[0] for c in range(3))
+vm = max(tags.items(), key=lambda x: x[1])[0] if tags else "0/0"
+print("for tcgen (CAT host info):")
+print("%s w=%s numa=%d sockets=%s cpu=%s default=%s vm=%s" % (host, ways or "-", len(llc), sockets, cpu, dflt, vm))
+"""
+
+
+def cat_check_block():
+    """ESX 호스트의 SSH 창에 붙여넣는 CAT 확인 블록(읽기만 함). ESXi 의 sh 와 python3."""
+    return ("PY=`command -v python3 2>/dev/null`; [ -z \"$PY\" ] && PY=/bin/python\n"
+            "$PY - << 'TCCAT'\n" + CAT_CHECK_PY + "TCCAT\n")
+
+
+def cat_restore_block(host, info):
+    """그 호스트를 CAT 호스트 정보의 원복값으로 되돌리는 블록(ESX 호스트의 SSH 창에 붙여넣음). L3 way 수가 다르면 아무것도 바꾸지 않는다.
+    closID 0, 1, 2 의 마스크를 모든 LLC 인스턴스에 쓰고, rmID/closID 가 1/1, 2/2 인 VM vCPU 를 원복값으로 다시 붙인다."""
+    w, d, vm = info.get("w"), info.get("default"), info.get("vm") or (0, 0)
+    if not w or not d:
+        raise ValueError("CAT 호스트 정보의 %s 줄에 w 와 default 가 있어야 함" % host)
+    py = (CAT_CHECK_PY.split("first = {}")[0] +
+          "if ways != %d:\n    print('NOT CHANGED: this host has %%s L3 ways, the line of %s is for %d ways' %% ways)\n"
+          "    raise SystemExit(1)\n" % (w, host, w) +
+          "for i in llc:\n"
+          "    for c, mk in ((0, %r), (1, %r), (2, %r)):\n"
+          "        p = '%%s/%%d/closID/%%d/mask' %% (Q, i, c)\n"
+          "        if get(p) != mk and run(['vsish', '-e', 'set', p, mk])[1] != 0:\n"
+          "            print('FAILED: llc/%%d closID %%d mask %%s' %% (i, c, mk))\n" % ("0x%x" % d[0], "0x%x" % d[1], "0x%x" % d[2]) +
+          "n = 0\n"
+          "for line in run(['ps'])[0].splitlines():\n"
+          "    f = line.split()\n"
+          "    if len(f) >= 3 and f[0].isdigit() and re.match(r'^vmx-vcpu-\\d+:', f[2]):\n"
+          "        s = get('/sched/Vcpus/%%s/stats/summaryStats' %% f[0])\n"
+          "        r, c = re.search(r'rmID\\s*:\\s*(\\d+)', s), re.search(r'closID\\s*:\\s*(\\d+)', s)\n"
+          "        if r and c and (r.group(1), c.group(1)) in (('1', '1'), ('2', '2')):\n"
+          "            if run(['vsish', '-e', 'set', '/sched/qos/setID', f[0], '%d', '%d'])[1] == 0:\n"
+          "                n += 1\n"
+          "            else:\n"
+          "                print('FAILED: world %%s (%%s) setID' %% (f[0], f[2]))\n"
+          "print('restored: closID 0, 1, 2 masks %s on %%d LLC instance(s), %%d vCPU(s) back to rmID/closID %d/%d' %% (len(llc), n))\n"
+          % (vm[0], vm[1], ",".join("0x%x" % x for x in d), vm[0], vm[1]))
+    return ("PY=`command -v python3 2>/dev/null`; [ -z \"$PY\" ] && PY=/bin/python\n"
+            "$PY - << 'TCCAT'\n" + py + "TCCAT\n")
+
+
 # ------------------------------------------------------------------ 리포트용 케이스 CSV (성능 리포트 생성기의 케이스 정보 파일)
 REPORT_HEADER = ["테스트 그룹", "케이스명", "설명", "호스트 이름", "잡 시작 시각", "잡 종료 시각", "VM", "종료 기준 VM"]
 REPORT_PREFIX = "perfreport_cases_"
@@ -2257,6 +2577,8 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
     now: 시:분만 적은 시작 시각을 날짜가 있는 시각으로 바꾸고, 지난 시각인지 보는 기준(생성 시각)."""
     now = (now or dt.datetime.now()).replace(microsecond=0)
     errors, warnings, plan = [], [], []
+    cat_hosts, cat_host_errors = parse_cat_hosts(settings.get("cat_hosts"))
+    cat_used = []
     tstarts = table_starts(cases, now, record_rows, generate=True)      # 표의 줄마다 잡 시작 시각(+간격은 바로 윗줄 기준)
     last_fixed = {}                     # ESX 호스트별로 앞에서 지정한 시작 시각 (순서가 거꾸로면 오류)
     fixed_at = {}                       # 지정한 시작 시각 -> 그 케이스. 모든 잡 시작은 서로 '잡 시작 최소 간격' 이상 떨어진다(ESX 호스트가 달라도)
@@ -2377,7 +2699,8 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
         offs = [v for v in used if _off(v)]
         has_mon = bool(esx_mons) or any(v.get("monitors") for v in used)
         has_set = bool(esx_profs) or any(v.get("profiles") for v in used)
-        if not jobs and not has_mon and not has_set and not offs:
+        has_cat = bool(cat_value(c.get("cat")))
+        if not jobs and not has_mon and not has_set and not offs and not has_cat:
             warnings.append("%s: 잡, 모니터링, 설정이 하나도 없고 전원을 끌 VM 도 없어 건너뜀" % label)
             continue
         before = len(errors)
@@ -2527,6 +2850,43 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
                     pc["emx"].append(got[1])
         if pc["ems"] or pc["emx"]:
             pc["epat"] = _bre(marker(name, esx_host)) + "$"
+        # CAT (v2.17): 케이스의 CAT 칸과 VM 행의 CAT 역할. 사용자 요청 2026-11-23
+        pc["cat"] = None
+        cat_v = cat_value(c.get("cat"))
+        if cat_v:
+            cat_used.append(label)
+            info = cat_hosts.get(esx_host) or {}
+            if chain == "-":
+                errors.append("%s: ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없음. CAT 칸을 비울 것" % label)
+            elif cat_v == CAT_DEFAULT:
+                if not info.get("w") or not info.get("default"):
+                    errors.append("%s: CAT 칸이 미적용이면 설정 영역의 [CAT 호스트 정보] 에 %s 줄(w 와 default)을 적을 것. "
+                                  "원복값을 모르면 되돌릴 수 없음" % (label, esx_host))
+                else:
+                    tag = info.get("vm") or (0, 0)
+                    pc["cat"] = {"name": CAT_DEFAULT, "w": info["w"], "masks": dict(enumerate(info["default"])), "tags": [],
+                                 "retags": [((1, 1), tag), ((2, 2), tag)], "code": 0}
+            else:
+                prof, why = cat_profile(cat_v)
+                if prof is None:
+                    errors.append("%s: CAT 칸: %s" % (label, why))
+                else:
+                    if info.get("w") and info["w"] != prof["w"]:
+                        errors.append("%s: CAT 칸의 %s 는 %d way 용인데 [CAT 호스트 정보] 의 %s 는 %d way. CAT 칸에서 그 호스트의 "
+                                      "way 수에 맞는 프로파일(catw%d...)을 고를 것" % (label, cat_v, prof["w"], esx_host, info["w"],
+                                                                                info["w"]))
+                    tags = []
+                    for v in used:
+                        r = cat_role_of(v.get("cat_role"))
+                        if r and not _off(v) and (v.get("name") or "").strip():
+                            tags.append(((v.get("name") or "").strip(),) + CAT_TAG[r])
+                    if not tags:
+                        warnings.append("%s: CAT 역할(PVM, SVM)을 정한 VM 이 없음. 마스크만 바뀜" % label)
+                    pc["cat"] = {"name": prof["name"], "w": prof["w"], "masks": prof["masks"], "tags": tags, "retags": [],
+                                 "code": prof["code"]}
+            if chain != "-" and (info.get("cpu") or "").upper().startswith("AMD"):
+                warnings.append("%s: %s 는 AMD CPU([CAT 호스트 정보]). ESXi 8.0 U3 의 AMD 호스트에는 CAT 설정 항목이 없었음. "
+                                "적용이 안 될 수 있음" % (label, esx_host))
         if len(errors) == before:
             plan.append(pc)
         else:
@@ -2549,12 +2909,14 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
     if plan_has_stop(plan) and stop_lead <= common["lead"]:          # 중지 명령이 있는 모니터링이 있을 때만 본다
         errors.append("설정: '모니터링 중지 N분 전'(%d)은 '모니터링 시작 N분 전'(%d)보다 커야 함. 같거나 작으면 앞 케이스의 "
                       "중지 명령이 다음 케이스의 모니터링 시작 뒤에 실행됨" % (stop_lead, common["lead"]))
+    if cat_used:
+        errors += cat_host_errors
     by_chain, no_stop = {}, []
     for pc in plan:
         by_chain.setdefault(pc["chain"], []).append(pc)
 
     def sig(pc):
-        return (tuple(pc["host_opts"]), tuple((vm["name"], vm["power"], tuple(vm["set"])) for vm in pc["vms"]))
+        return (tuple(pc["host_opts"]), tuple((vm["name"], vm["power"], tuple(vm["set"])) for vm in pc["vms"]), cat_sig(pc))
 
     for chain, pcs in by_chain.items():
         errs = [] if chain in bad_chains else errors
@@ -2622,7 +2984,7 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
 # 구성 스냅샷(config snapshot) csv 의 머리글과 구분 이름. tcrun 은 ASCII 글자만 쓰므로 한글이 든 글은 plan 의 CFGL 줄로 넘긴다.
 # 열과 구분 이름은 config_snapshot 의 VM 표와 같게 둔다(구분, 항목, VM 이름 열).
 SNAPSHOT_LABELS = [("h1", "구분"), ("h2", "항목"), ("time", "수집 시각"), ("basic", "VM 기본 정보"), ("adv", "vm advanced config"),
-                   ("guest", "Guest OS"), ("aff", "CPU affinity"), ("ref_esx", "기준 시각 (ESX 호스트 조회)"),
+                   ("cat", "CAT"), ("guest", "Guest OS"), ("aff", "CPU affinity"), ("ref_esx", "기준 시각 (ESX 호스트 조회)"),
                    ("ref_guest", "기준 시각 (게스트 조회)"), ("none", "(없음)")]
 
 
@@ -2686,6 +3048,8 @@ def confirm_lines(plan, common, run_id):
             if emons:
                 body.append("  ESX host %s" % pc["esx"])
                 body += ["    monitoring %s: %s" % (e["name"], _list_cmd(e["cmd"])) for e in emons]
+            if pc.get("cat"):
+                body.append("  " + cat_list_line(pc["cat"]))
     uses_var = any("${TC_HOST}" in x or "${TC_START}" in x for x in body)
     # 첫 줄은 ==== 로 시작하지 않는다(tcrun 의 출력에서 ==== 는 문제나 중단을 알리는 줄이다)
     out = ["run %s: %d case%s. Check them before they are registered in crontab." % (run_id, len(plan),
@@ -2726,6 +3090,11 @@ def plan_text(plan, common, run_id, now):
             # 모니터링 중지 칸의 중지 없음: 같은 ESX 호스트의 다음 실행은 이 케이스의 모니터링을 중지하지 않고 알림만 남긴다.
             # tcrun stop 은 중지한다(사용자 결정 2026-11-23, DEVELOPER.md 0절 D37)
             out.append("NOSTOP %s none" % s)
+        if pc.get("cat"):               # CAT(v2.17): tcrun 이 설정 적용 단계에서 tcgen_apply.py catset 으로 바꾼다
+            cs = pc["cat"]
+            out.append("CAT %s %s %d 0x%x 0x%x 0x%x" % (s, cs["name"], cs["w"], cs["masks"][0], cs["masks"][1], cs["masks"][2]))
+            out += ["CATT %s %s %d %d" % (s, vm, r, cl) for vm, r, cl in cs["tags"]]
+            out += ["CATR %s %d/%d %d/%d" % (s, a[0], a[1], b[0], b[1]) for a, b in cs["retags"]]
         if pc.get("applyat"):           # 잡이 없는 케이스: 설정과 VM 전원을 맞출 시각
             out.append("APPLYAT %s %d %s" % (s, int(time.mktime(pc["applyat"].timetuple())),
                                              pc["applyat"].strftime("%Y-%m-%d %H:%M")))
@@ -2821,6 +3190,8 @@ def plan_view(plan, common, run_id):
                               for k, v in vm["set"]]
             if sets_rows:
                 items("설정", sets_rows)
+            if pc.get("cat"):
+                out += cat_view_lines(pc["cat"])
             if not jobs:
                 continue
             by_kind = {}

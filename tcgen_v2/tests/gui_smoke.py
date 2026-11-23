@@ -213,7 +213,7 @@ def main():
     check(app.mode() == "time" and core.load_settings(BASE)["run_mode"] == "seq",
           "(점검용) 화면에서 고를 수 없는 시각 지정 화면으로 전환. 설정 파일을 읽을 때는 언제나 한 가지 방식이다")
     vis = list(app.t_case.tree.cget("displaycolumns"))
-    check("prof" not in vis and "max_wait" not in vis and "seq_start" not in vis and "power" not in vis
+    check("prof" not in vis and "max_wait" not in vis and "seq_start" not in vis and "power" not in vis and "cat" not in vis
           and all(k in vis for k in ("interval", "start", "mon_start", "mon_stop", "end_time")),
           "시각 지정: 탭 4 에서 설정, 최대 대기, 시작 시각(순서 실행), 전원 열을 숨기고 시각 열을 보임 %s" % vis)
     check(app.blk_vm.frame.cget("text").startswith("B. VM 등록 블록") and app.blk_esx.frame.cget("text").startswith("C. ESX 블록"),
@@ -711,11 +711,11 @@ def main():
     check(app.cb_mode.winfo_manager() == "" and not any(isinstance(w, ttk.Label) and w.cget("text") == "진행 방식" for w in walk(root)),
           "설정 영역에 진행 방식 칸이 없음")
     vis = list(app.t_case.tree.cget("displaycolumns"))
-    check(vis == ["name", "desc", "esx", "power", "job", "mon", "prof", "max_wait", "seq_start", "seq_at", "mon_stop", "group", "end_time",
-                  "end_ref"],
-          "탭 4 의 열: 시작 시각 옆에 잡 시작 (환산), 그 옆에 모니터링 중지(사용자 결정 2026-11-09) %s" % vis)
+    check(vis == ["name", "desc", "esx", "power", "job", "mon", "prof", "cat", "max_wait", "seq_start", "seq_at", "mon_stop", "group",
+                  "end_time", "end_ref"],
+          "탭 4 의 열: 설정 옆에 CAT(v2.17), 시작 시각 옆에 잡 시작 (환산), 그 옆에 모니터링 중지(사용자 결정 2026-11-09) %s" % vis)
     heads = [app.t_case.tree.heading(c["key"], "text") for c in app.t_case.columns if c["key"] in vis]
-    check(heads[8:10] == ["시작 시각", "잡 시작 (환산)"], "열 제목 %s" % heads)
+    check(heads[7] == "CAT" and heads[9:11] == ["시작 시각", "잡 시작 (환산)"], "열 제목 %s" % heads)
     check(app.blk_vm.frame.cget("text").startswith("P. 점검 블록") and app.blk_esx.frame.cget("text").startswith("S. 실행 블록"),
           "탭 5 의 블록은 A, P, S, D")
     check(app.f_seq.winfo_manager() == "pack" and app.f_time.winfo_manager() == "" and app.row_seq.winfo_manager() == "pack"
@@ -904,6 +904,85 @@ def main():
     saved = core.load_cases(BASE)[1]
     check(saved["esx_profiles"] == ["numa0"] and saved["max_wait"] == "12:00" and saved["vms"][0]["profiles"] == ["pin", "aff"],
           "설정과 최대 대기도 test_cases.json 에 자동 저장")
+    # ---- CAT (v2.17, 사용자 요청 2026-11-23): [CAT 호스트 정보] 창(확인 블록, 원복 블록 복사), CAT 창(프로파일, VM 역할, NUMA 그림)
+    keep_c1 = _copy.deepcopy(app.cases[1])
+    esx1 = app.cases[1]["esx"]
+    check(app.v_cat_hosts.get().startswith("없음"), "CAT 호스트 정보가 비어 있으면 '없음'")
+    app.edit_cat_hosts()
+    top = app.cat_hosts_win
+    check(top.winfo_exists() and top.title() == "CAT 호스트 정보", "설정 영역의 [입력] 이 CAT 호스트 정보 창을 엶")
+    press(top, "확인 블록 복사")
+    check("for tcgen (CAT host info):" in root.clipboard_get() and "vsish" in root.clipboard_get(), "확인 블록을 복사함(읽기만 하는 블록)")
+    app.cat_hosts_text.insert("1.0", "%s w=15 numa=2 sockets=2 cpu=Intel default=0x7fff,0x1fff,0x1fff vm=0/0\n" % esx1)
+    root.update()
+    check(app.cat_hosts_pick.get() == esx1, "원복 블록의 호스트 목록에 적은 호스트가 보임")
+    press(top, "원복 블록 복사")
+    check("if ways != 15:" in root.clipboard_get() and "0x1fff" in root.clipboard_get(), "원복 블록을 복사함")
+    shot_window(root, "CAT 호스트 정보", "tcgen_seq_cat_hosts.png")
+    press(top, "저장")
+    check(not top.winfo_exists() and core.parse_cat_hosts(core.load_settings(BASE)["cat_hosts"])[0][esx1]["w"] == 15
+          and app.v_cat_hosts.get() == "%s 15 way, NUMA 2" % esx1, "CAT 호스트 정보를 settings.json 에 저장 %r" % app.v_cat_hosts.get())
+    check(cell_of(t, "c1", "cat") == "변경 안 함" and cell_of(t, "c1v0", "cat") == "-", "CAT 칸: 처음은 변경 안 함, VM 행은 -")
+    double("c1", "cat")
+    top = app.cat_win
+    ui = app.cat_ui
+    check(top.winfo_exists() and top.title().startswith("CAT - "), "케이스 행의 CAT 칸을 두 번 누르면 CAT 창이 열림")
+    press(top, "프로파일 적용")
+    ui["name"].set("catw15p13s2")
+    root.update()
+    check((ui["w"].get(), ui["p"].get(), ui["s"].get(), ui["sys"].get()) == ("15", "13", "2", "same"), "이름을 적으면 칸이 바뀜")
+    ui["p"].set("12")
+    root.update()
+    check(ui["name"].get() == "catw15p12s2", "칸을 바꾸면 이름이 바뀜 %r" % ui["name"].get())
+    ui["sys"].set("h")
+    ui["n"].set("1")
+    root.update()
+    check(ui["name"].get() == "catw15p12s2h1", "시스템 h 를 고르면 이름에 h 가 붙음 %r" % ui["name"].get())
+    ui["name"].set("catw15p13s2")
+    rows = ui["rows"]
+    check(len(rows) == len([v for v in app.cases[1]["vms"] if v.get("name")]) and len(rows) >= 2, "VM 마다 역할과 NUMA 칸")
+    rows[0][1].set("PVM")
+    rows[0][2].set("0")
+    rows[1][1].set("SVM")
+    rows[1][2].set("0,1")
+    root.update()
+    cv = ui["canvas"]
+    texts = [cv.itemcget(i, "text") for i in cv.find_all() if cv.type(i) == "text"]
+    check("NUMA 노드 0 (LLC instance 0)" in texts and "NUMA 노드 1 (LLC instance 1)" in texts and rows[0][0]["name"] in texts,
+          "그림: 노드마다 way 칸과 그 노드의 VM %s" % texts[:6])
+    check(len([i for i in cv.find_all() if cv.type(i) == "rectangle"]) == 2 * 3 * 15, "그림: 노드 2개 x closID 3줄 x 15 way 칸")
+    check("오류" not in ui["msg"].cget("text"), "오류 없음 %r" % ui["msg"].cget("text"))
+    ui["name"].set("catw16p15s1")
+    root.update()
+    check("16 way 용인데" in ui["msg"].cget("text"), "호스트 정보와 way 수가 다르면 창에서 바로 알림 %r" % ui["msg"].cget("text"))
+    ui["name"].set("catw15p13s2")
+    ui["numa"].set("4")
+    root.update()
+    texts = [cv.itemcget(i, "text") for i in cv.find_all() if cv.type(i) == "text"]
+    check("NUMA 노드 3 (LLC instance 3)" in texts, "호스트 NUMA 노드 수를 바꾸면 그림의 노드 수가 바뀜")
+    ui["numa"].set("2")
+    root.update()
+    shot_window(root, "CAT - ", "tcgen_seq_cat_dialog.png")
+    press(top, "확인")
+    c1 = app.cases[1]
+    check(not top.winfo_exists() and c1["cat"] == "catw15p13s2" and c1["vms"][0]["cat_role"] == "PVM"
+          and c1["vms"][1]["cat_numa"] == "0,1", "CAT 창의 값을 케이스와 VM 에 저장")
+    check(cell_of(t, "c1", "cat") == "catw15p13s2" and cell_of(t, "c1v0", "cat") == "PVM (NUMA 0)"
+          and cell_of(t, "c1v1", "cat") == "SVM (NUMA 0,1)", "CAT 칸 표시")
+    saved = core.load_cases(BASE)[1]
+    check(saved["cat"] == "catw15p13s2" and saved["vms"][1]["cat_role"] == "SVM", "CAT 도 test_cases.json 에 자동 저장")
+    double("c1v0", "cat")
+    top = app.cat_win
+    press(top, "미적용 (CAT 호스트 정보의 원복값으로)")
+    root.update()
+    texts = [app.cat_ui["canvas"].itemcget(i, "text") for i in app.cat_ui["canvas"].find_all()
+             if app.cat_ui["canvas"].type(i) == "text"]
+    check(top.title().startswith("CAT - ") and "시스템 (closID 0)" in texts, "VM 행에서도 같은 창이 열리고 미적용은 원복값으로 그림")
+    shot_window(root, "CAT - ", "tcgen_seq_cat_default.png")
+    press(top, "취소")
+    app.cases[1] = keep_c1                       # 아래 흐름은 CAT 없는 표로 이어진다
+    app.mark_cases()
+    t.refresh("c1")
     t.refresh("c1")
     times = [(c["start"], c["interval"]) for c in app.cases]          # + 케이스 추가는 아래 행의 잡 시작을 다시 계산한다(시각 지정용 값)
     seq_saved = _copy.deepcopy(app.cases)
@@ -1436,10 +1515,10 @@ def main():
     root4 = tk.Tk()
     app4 = appmod.App(root4)
     check(app4.cases[0]["vms"] == [{"name": "esx09ev01", "job": "job_a", "monitors": ["guest_perf"], "end_ref": False, "profiles": [],
-                                    "power": "on"},
+                                    "power": "on", "cat_role": "", "cat_numa": ""},
                                    {"name": "esx09ev02", "job": "(없음)", "monitors": ["guest_perf"], "end_ref": False, "profiles": [],
-                                    "power": "on"}],
-          "예전 PVM, SVM 케이스를 VM 2대로 변환(전원은 켬)")
+                                    "power": "on", "cat_role": "", "cat_numa": ""}],
+          "예전 PVM, SVM 케이스를 VM 2대로 변환(전원은 켬, CAT 역할 없음)")
     check(any(x[0] == "info" and "VM 행 형식으로 바꿨다" in x[1] for x in LOG[n_log:]), "변환했다는 안내 표시")
     check(any(d.endswith("_before_vm_format") for d in os.listdir(os.path.join(old_dir, "backup"))), "변환 전 원본을 backup 에 복사")
     check(app4.t_case.tree.exists("c0v1"), "변환한 케이스가 VM 행으로 보임")

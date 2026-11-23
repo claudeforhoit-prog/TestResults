@@ -23,7 +23,7 @@ TITLE = "테스트 실행 명령 생성기 v%s" % core.VERSION
 NONE_JOB = core.NONE_JOB
 MODE_LABELS = {"seq": "순서 실행", "time": "시각 지정"}
 SEQ_HIDE = ("interval", "start", "mon_start")      # 순서 실행에서 숨기는 탭 4 열. 모니터링 중지 칸은 보인다(사용자 결정 2026-11-09)
-TIME_HIDE = ("power", "prof", "max_wait", "seq_start", "seq_at")                      # 시각 지정에서 숨기는 탭 4 열
+TIME_HIDE = ("power", "prof", "cat", "max_wait", "seq_start", "seq_at")               # 시각 지정에서 숨기는 탭 4 열
 
 COLORS = dict(bg="#f3f5f8", card="#ffffff", line="#d5dbe3", head="#e8edf4", ink="#1f2937", mut="#6b7280",
               blue="#2a6fd6", blue_d="#1f5bb5", green="#1f9d6b", green_d="#17845a", purple="#7a4fbf", purple_d="#6540a3",
@@ -572,6 +572,7 @@ class App(object):
             self.v_ouser.set(self.settings.get("ops_user", ""))
             self.v_opw.set("")
             self.show_ops_state()
+            self.v_cat_hosts.set(self.cat_hosts_summary())
             self.refresh_case_file_box()
         finally:
             self.loading = False
@@ -825,9 +826,20 @@ class App(object):
         self.e_opw.bind("<Return>", lambda e: self.commit_ops_password())
         self.e_opw.bind("<FocusOut>", lambda e: self.commit_ops_password())
         ttk.Label(ops, textvariable=self.v_opw_state, style="Bold.TLabel").pack(side="left", padx=(0, px(14)))
-        ttk.Label(ops, text="주소를 비우면 기록하지 않음. 구성 스냅샷 때 VM 설정과 호스트 옵션을 Operations 에 기록한다. 암호는 암호화해 저장",
+        ttk.Label(ops, text="주소를 비우면 기록하지 않음. 구성 스냅샷 때 VM 설정, 호스트 옵션, CAT 상태를 Operations 에 기록한다. "
+                            "암호는 암호화해 저장",
                   style="Hint.TLabel").pack(side="left")
         self.show_ops_state()
+        # CAT 호스트 정보(v2.17, 사용자 요청 2026-11-23 "확인하는 명령어 복사하면 내가붙여넣어서 확인하고 입력할 수 있도록 해줘"):
+        # ESX 호스트마다 L3 way 수, NUMA 노드 수, 원복값. 생성기는 ESX 호스트에 접속하지 않으므로 사용자가 확인 블록의 결과를 붙여넣는다
+        catf = ttk.Frame(self.row_seq)
+        catf.grid(row=4, column=0, columnspan=6, sticky="ew", pady=(px(6), 0))
+        ttk.Label(catf, text="CAT 호스트 정보").pack(side="left")
+        self.v_cat_hosts = tk.StringVar(value=self.cat_hosts_summary())
+        ttk.Entry(catf, textvariable=self.v_cat_hosts, width=44, state="readonly").pack(side="left", padx=(px(6), px(4)))
+        ttk.Button(catf, text="입력", command=self.edit_cat_hosts).pack(side="left", padx=(0, px(10)))
+        ttk.Label(catf, text="CAT 를 쓰는 ESX 호스트마다 L3 way 수와 원복값. [입력] 에서 확인 블록을 복사해 ESX 호스트에 붙여넣고, "
+                             "끝에 나온 한 줄을 붙여넣는다", style="Hint.TLabel").pack(side="left")
         self.row_seq.columnconfigure(1, weight=2)
         self.row_seq.columnconfigure(4, weight=3)
         row3 = ttk.Frame(sf)
@@ -1071,6 +1083,20 @@ class App(object):
                 "%d분 전에 한다." % prep,
                 "설정 칸: 두 번 누르면 탭 3 의 프로파일을 고르는 창이 열린다. 여러 개를 고르면 탭 3 의 순서대로 합치고, 같은 키는 "
                 "아래쪽 프로파일의 값을 쓴다.",
+                "## CAT",
+                "CAT 칸: 두 번 누르면 CAT 창이 열린다. 케이스 행에는 그 케이스의 CAT(변경 안 함, 프로파일, 미적용)가, VM 행에는 "
+                "그 VM 의 역할(PVM, SVM)과 NUMA 노드가 보인다.",
+                "프로파일 이름은 catw<전체 way>p<PVM way>s<SVM way> 이고, h<n> 이나 e<n> 를 붙일 수 있다(예: catw15p15s1, "
+                "catw16p15s1h1). 전체 way 가 그 ESX 호스트의 L3 way 수와 다르면 [명령어 생성] 이 오류로 알린다.",
+                "미적용: 설정 영역의 [CAT 호스트 정보] 에 적은 원복값으로 마스크를 되돌리고, PVM, SVM 번호의 vCPU 를 원래 번호로 "
+                "되돌린다. 원복값은 사용자가 확인 블록으로 읽어 적는다.",
+                "CAT 는 케이스의 설정과 VM 전원을 맞춘 뒤 바꾼다. 앞 케이스와 CAT 가 다르면 잡 시작 %d분 전에 바꾼다. 마스크는 "
+                "호스트의 모든 LLC instance(NUMA 노드)에 같게 쓴다." % prep,
+                "VM 을 다시 켜면 그 VM 의 CAT 번호가 사라진다. CAT 칸이 빈 케이스가 VM 을 다시 켜면 tcrun 이 이 실행의 마지막 "
+                "CAT 에서 정한 번호를 그 VM 에 다시 준다.",
+                "구성 스냅샷은 모든 케이스에서 L3 way 수, closID 0, 1, 2 마스크, VM 의 rmID/closID 를 읽어 csv 에 남긴다. "
+                "Operations 주소를 적었으면 호스트와 VM 객체의 Custom Configuration|CAT 속성으로도 기록한다.",
+                "AMD 호스트는 막지 않고 경고만 한다(ESXi 8.0 U3 의 EPYC 9175F 에는 closID, rmID 항목이 없었다).",
                 "최대 대기(시간:분, 예 12:00): 모니터링을 중지할 때를 정하는 데만 쓴다.",
                 "테스트 그룹, 종료 기준 VM, 잡 종료 (리포트): 성능 리포트 생성기에 넘기는 값이다. 잡 종료 (리포트) 를 비우면 "
                 "성능 리포트 생성기가 종료 시각을 정한다.",
@@ -1197,6 +1223,7 @@ class App(object):
                 dict(key="job", title="잡", width=90, values=job_values),
                 dict(key="mon", title="모니터링", width=130, popup=self.edit_monitors, stretch=True),
                 dict(key="prof", title="설정", width=140, popup=self.edit_profiles),
+                dict(key="cat", title="CAT", width=120, popup=self.edit_cat),
                 dict(key="max_wait", title="최대 대기", width=70),
                 dict(key="seq_start", title="시작 시각", width=140, popup=self.locked_notice),
                 dict(key="seq_at", title="잡 시작 (환산)", width=120),
@@ -2255,10 +2282,10 @@ class App(object):
             if key == "seq_start" and self.seq_locked(c):
                 return "popup"
             return {"name": "entry", "desc": "entry", "esx": "entry", "mon": "popup", "interval": "entry", "start": "entry",
-                    "mon_stop": "popup", "group": "entry", "end_time": "entry", "prof": "popup",
+                    "mon_stop": "popup", "group": "entry", "end_time": "entry", "prof": "popup", "cat": "popup",
                     "max_wait": "entry", "seq_start": "entry"}.get(key, "readonly")
         return {"name": "entry", "job": "combo", "power": "combo", "mon": "popup", "end_ref": "popup",
-                "prof": "popup"}.get(key, "readonly")
+                "prof": "popup", "cat": "popup"}.get(key, "readonly")
 
     def case_check(self, iid):
         i, k, c, v = self._get(iid)
@@ -2292,9 +2319,13 @@ class App(object):
                 return ", ".join(v.get("profiles") or []) or NONE_JOB
             if key == "power":
                 return core.POWER_LABELS[v.get("power") or "on"]
+            if key == "cat":
+                return self.cat_vm_text(v)
             return ""
         if key == "power":
             return ""
+        if key == "cat":
+            return self.cat_case_text(c)
         if key == "prof":
             ep = c.get("esx_profiles") or []
             return (", ".join(ep) + " (ESX)") if ep else NONE_JOB
@@ -2853,6 +2884,404 @@ class App(object):
         top.bind("<Return>", lambda e: ok())
         self._center(top)
         top.grab_set()
+
+    # ------------------------------------------------------------ CAT (v2.17, 사용자 요청 2026-11-23)
+    CAT_COLORS = {1: "#2a6fd6", 2: "#1f9d6b", 0: "#8a94a3"}        # PVM(closID 1), SVM(closID 2), 시스템(closID 0)
+
+    def cat_hosts(self):
+        """설정의 [CAT 호스트 정보]: ({ESX 호스트: 정보}, 오류 목록)."""
+        return core.parse_cat_hosts(self.settings.get("cat_hosts"))
+
+    def cat_hosts_summary(self):
+        hosts, errors = self.cat_hosts()
+        if errors:
+            return "형식 오류 %d건. [입력] 에서 고칠 것" % len(errors)
+        if not hosts:
+            return "없음 (CAT 를 쓰지 않으면 비워 둔다)"
+        return "; ".join("%s %s way%s" % (h, i.get("w") or "?", ", NUMA %d" % i["numa"] if i.get("numa") else "")
+                         for h, i in sorted(hosts.items()))
+
+    def cat_case_text(self, c):
+        v = core.cat_value(c.get("cat"))
+        return core.cat_label(v) if v else "변경 안 함"
+
+    def cat_vm_text(self, v):
+        role = core.cat_role_of(v.get("cat_role"))
+        if not role:
+            return "-"
+        numa = (v.get("cat_numa") or "").strip()
+        return role + (" (NUMA %s)" % numa if numa else "")
+
+    def cat_host_line(self, esx, info):
+        """CAT 창의 호스트 줄: L3 way 수, 소켓, NUMA 노드와 SNC, CPU."""
+        if not esx:
+            return "ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. 변경 안 함만 고를 수 있다."
+        if not info:
+            return ("[CAT 호스트 정보] 에 %s 줄이 없다. L3 way 수를 확인하지 못하고, 미적용(원복)을 쓸 수 없다. 설정 영역의 "
+                    "[CAT 호스트 정보] 에서 확인 블록으로 읽어 적는다." % esx)
+        parts = ["%s: L3 %s way" % (esx, info.get("w") or "?")]
+        sk, nu = info.get("sockets"), info.get("numa")
+        if sk and nu:
+            snc = "SNC 없음(소켓마다 LLC 1개)" if nu == sk else "SNC-%d(소켓마다 LLC %d개)" % (nu // sk, nu // sk) if nu % sk == 0 \
+                else "소켓 %d, NUMA %d" % (sk, nu)
+            parts.append("소켓 %d, NUMA 노드 %d, %s" % (sk, nu, snc))
+        elif nu:
+            parts.append("NUMA 노드 %d" % nu)
+        if info.get("cpu"):
+            parts.append("CPU %s" % info["cpu"])
+        if info.get("default"):
+            parts.append("원복값 closID 0 0x%x, 1 0x%x, 2 0x%x" % tuple(info["default"]))
+        return ". ".join(parts) + ". 마스크는 모든 LLC instance(NUMA 노드)에 같게 쓴다."
+
+    def edit_cat(self, iid):
+        """CAT 칸(케이스 행, VM 행): 케이스의 CAT(변경 안 함, 프로파일, 미적용), VM 마다 역할(PVM, SVM)과 NUMA 노드. 호스트의 NUMA 노드마다
+        어느 VM 이 어느 way 를 쓰는지 그림으로 본다(사용자 요청 2026-11-23 "이미지로 적용 예시 보여쥬는건 수동으로입력하고 시뮬레이션만 해도 좋아")."""
+        self.t_case.finish_edit()
+        i, k, c, v = self._get(iid)
+        if c is None:
+            return
+        iid = "c%d" % i
+        px = self.px
+        cname = c.get("name") or "%d번째 케이스" % (i + 1)
+        esx = (c.get("esx") or "").strip()
+        hosts, herrs = self.cat_hosts()
+        info = hosts.get(esx) or {}
+        cur = core.cat_value(c.get("cat"))
+        prof0, _ = core.cat_profile(cur) if cur and cur != core.CAT_DEFAULT else (None, "")
+        top = tk.Toplevel(self.root, bg=COLORS["card"])
+        top.title("CAT - %s / %s" % (cname, esx or "ESX 호스트 없음"))
+        top.transient(self.root)
+        fr = ttk.Frame(top, padding=px(10))
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text=self.cat_host_line(esx, info), wraplength=px(980), justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        mode = tk.StringVar(value="none" if not cur else ("default" if cur == core.CAT_DEFAULT else "prof"))
+        mf = ttk.Frame(fr)
+        mf.grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+        ttk.Label(mf, text="이 케이스의 CAT:", style="Bold.TLabel").pack(side="left", padx=(0, px(8)))
+        for val, text in (("none", "변경 안 함 (앞 케이스의 CAT 그대로)"), ("prof", "프로파일 적용"),
+                          ("default", "미적용 (CAT 호스트 정보의 원복값으로)")):
+            ttk.Radiobutton(mf, text=text, value=val, variable=mode).pack(side="left", padx=(0, px(14)))
+        # 프로파일 만들기: 칸을 고치면 이름을 새로 만들고, 이름을 적으면 칸을 그 이름의 값으로 채운다
+        pf = ttk.LabelFrame(fr, text="프로파일", padding=px(8))
+        pf.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(px(8), 0))
+        w0 = prof0["w"] if prof0 else (info.get("w") or 15)
+        v_w = tk.StringVar(value=str(w0))
+        v_p = tk.StringVar(value=str(prof0["p"] if prof0 else max(1, w0 - 2)))
+        v_s = tk.StringVar(value=str(prof0["s"] if prof0 else 2))
+        v_sys = tk.StringVar(value=("h" if prof0 and prof0["h"] else "e" if prof0 and prof0["e"] else "same"))
+        v_n = tk.StringVar(value=str((prof0["h"] or prof0["e"]) if prof0 and (prof0["h"] or prof0["e"]) else 1))
+        v_name = tk.StringVar(value=prof0["name"] if prof0 else "")
+        for col, (label, var, low) in enumerate((("전체 way (w)", v_w, 2), ("PVM way (p)", v_p, 1), ("SVM way (s)", v_s, 1))):
+            ttk.Label(pf, text=label).grid(row=0, column=col * 2, sticky="w", padx=(0 if col == 0 else px(14), px(4)))
+            ttk.Spinbox(pf, from_=low, to=32, width=4, textvariable=var).grid(row=0, column=col * 2 + 1, sticky="w")
+        sf = ttk.Frame(pf)
+        sf.grid(row=1, column=0, columnspan=8, sticky="w", pady=(px(6), 0))
+        ttk.Label(sf, text="시스템 (closID 0):").pack(side="left", padx=(0, px(6)))
+        for val, text in (("same", "SVM 과 같은 way"), ("h", "h: SVM way 의 아래쪽 n 개를 함께 씀"),
+                          ("e", "e: SVM 아래의 별도 n 개")):
+            ttk.Radiobutton(sf, text=text, value=val, variable=v_sys).pack(side="left", padx=(0, px(10)))
+        ttk.Label(sf, text="n").pack(side="left")
+        ttk.Spinbox(sf, from_=1, to=32, width=4, textvariable=v_n).pack(side="left", padx=(px(4), 0))
+        nf = ttk.Frame(pf)
+        nf.grid(row=2, column=0, columnspan=8, sticky="w", pady=(px(6), 0))
+        ttk.Label(nf, text="프로파일 이름").pack(side="left")
+        ttk.Entry(nf, textvariable=v_name, width=22).pack(side="left", padx=(px(6), px(8)))
+        ttk.Label(nf, text="칸을 고치면 이름을 새로 만든다. 이름을 직접 적어도 된다 (예: catw15p15s1, catw16p15s1h1, catw15p12s2e1)",
+                  style="Hint.TLabel").pack(side="left")
+        # VM 역할과 NUMA 노드, 호스트 NUMA 노드 수
+        vf = ttk.LabelFrame(fr, text="VM 역할과 NUMA 노드 (그림에만 쓰는 NUMA 노드는 비우면 모든 노드)", padding=px(8))
+        vf.grid(row=3, column=0, sticky="nsew", pady=(px(8), 0))
+        ttk.Label(vf, text="호스트 NUMA 노드 수").grid(row=0, column=0, sticky="w")
+        v_numa = tk.StringVar(value=str(c.get("cat_numa") or info.get("numa") or 2))
+        ttk.Spinbox(vf, from_=1, to=16, width=4, textvariable=v_numa).grid(row=0, column=1, sticky="w", padx=(px(6), 0))
+        ttk.Label(vf, text="VM", style="Bold.TLabel").grid(row=1, column=0, sticky="w", pady=(px(8), px(2)))
+        ttk.Label(vf, text="역할", style="Bold.TLabel").grid(row=1, column=1, sticky="w", padx=(px(6), 0))
+        ttk.Label(vf, text="NUMA 노드 (0, 1, 0,1, 0-3)", style="Bold.TLabel").grid(row=1, column=2, sticky="w", padx=(px(6), 0))
+        rows = []
+        for r, vm in enumerate([x for x in (c.get("vms") or []) if (x.get("name") or "").strip()], 2):
+            rv = tk.StringVar(value=core.cat_role_of(vm.get("cat_role")) or "-")
+            nv = tk.StringVar(value=vm.get("cat_numa") or "")
+            ttk.Label(vf, text=vm["name"]).grid(row=r, column=0, sticky="w")
+            ttk.Combobox(vf, textvariable=rv, values=["-", "PVM", "SVM"], state="readonly", width=6).grid(
+                row=r, column=1, sticky="w", padx=(px(6), 0))
+            ttk.Entry(vf, textvariable=nv, width=10).grid(row=r, column=2, sticky="w", padx=(px(6), 0))
+            rows.append((vm, rv, nv))
+        if not rows:
+            ttk.Label(vf, text="이 케이스에 VM 이 없다", style="Hint.TLabel").grid(row=2, column=0, columnspan=3, sticky="w")
+        cvf = ttk.Frame(fr)
+        cvf.grid(row=3, column=1, sticky="nsew", padx=(px(10), 0), pady=(px(8), 0))
+        cv = tk.Canvas(cvf, bg="white", highlightthickness=1, highlightbackground=COLORS["line"], width=px(760), height=px(300))
+        cv_sb = ttk.Scrollbar(cvf, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=cv_sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        cv_sb.pack(side="right", fill="y")
+        msg = ttk.Label(fr, text="", wraplength=px(980), justify="left")
+        msg.grid(row=4, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+        fr.columnconfigure(1, weight=1)
+        fr.rowconfigure(3, weight=1)
+        busy = [False]
+
+        def num(var, low, high, dflt):
+            try:
+                return min(high, max(low, int(var.get())))
+            except ValueError:
+                return dflt
+
+        def from_parts(*a):
+            if busy[0]:
+                return
+            w, p, sv = num(v_w, 2, 32, 15), num(v_p, 1, 32, 1), num(v_s, 1, 32, 1)
+            n = num(v_n, 1, 32, 1)
+            tail = {"same": "", "h": "h%d" % n, "e": "e%d" % n}[v_sys.get()]
+            busy[0] = True
+            v_name.set("catw%dp%ds%d%s" % (w, p, sv, tail))
+            busy[0] = False
+            if mode.get() != "prof":
+                mode.set("prof")
+            draw()
+
+        def from_name(*a):
+            if busy[0]:
+                return
+            prof, why = core.cat_profile(v_name.get())
+            if prof:
+                busy[0] = True
+                v_w.set(str(prof["w"]))
+                v_p.set(str(prof["p"]))
+                v_s.set(str(prof["s"]))
+                v_sys.set("h" if prof["h"] else "e" if prof["e"] else "same")
+                v_n.set(str(prof["h"] or prof["e"] or 1))
+                busy[0] = False
+            draw()
+
+        def state():
+            """(그림에 쓸 마스크 {closID: 마스크} 또는 None, way 수, 오류 목록, 경고 목록)."""
+            errs, warns = [], []
+            m = mode.get()
+            masks, w = None, info.get("w") or num(v_w, 2, 32, 15)
+            if m != "none" and not esx:
+                errs.append("ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. 변경 안 함을 고를 것")
+            if m == "prof":
+                prof, why = core.cat_profile(v_name.get())
+                if prof is None:
+                    errs.append(why)
+                else:
+                    masks, w = prof["masks"], prof["w"]
+                    if info.get("w") and info["w"] != prof["w"]:
+                        errs.append("이 프로파일은 %d way 용인데 [CAT 호스트 정보] 의 %s 는 %d way 다. 전체 way(w) 를 %d 로 바꿀 것"
+                                    % (prof["w"], esx, info["w"], info["w"]))
+                    elif esx and not info.get("w"):
+                        warns.append("[CAT 호스트 정보] 에 %s 의 way 수가 없어 프로파일의 way 수를 확인하지 못한다. tcrun 이 적용할 때 "
+                                     "호스트의 way 수와 다르면 바꾸지 않고 WARN 을 남긴다" % esx)
+            elif m == "default":
+                if not info.get("w") or not info.get("default"):
+                    errs.append("미적용은 [CAT 호스트 정보] 에 %s 의 w 와 default(원복값)가 있어야 한다" % (esx or "ESX 호스트"))
+                else:
+                    masks, w = dict(enumerate(info["default"])), info["w"]
+            if m != "none" and (info.get("cpu") or "").upper().startswith("AMD"):
+                warns.append("AMD CPU: ESXi 8.0 U3 의 EPYC 9175F 에는 closID, rmID 항목이 없었다. 적용이 안 될 수 있다(막지 않는다)")
+            if m == "prof" and not any(rv.get() in ("PVM", "SVM") for _, rv, _ in rows):
+                warns.append("역할(PVM, SVM)을 정한 VM 이 없다. 마스크만 변경된다")
+            return masks, w, errs, warns
+
+        def draw(*a):
+            cv.delete("all")
+            masks, w, errs, warns = state()
+            numa = num(v_numa, 1, 16, 2)
+            vms = [{"name": vm["name"], "cat_role": rv.get() if rv.get() != "-" else "", "cat_numa": nv.get()}
+                   for vm, rv, nv in rows]
+            nodes, nerrs = core.cat_sim(None, vms, numa)
+            errs = errs + nerrs
+            m = mode.get()
+            x0, y, lab = px(12), px(12), px(150)
+            cell = max(px(12), min(px(22), (px(760) - lab - px(230)) // max(1, w)))      # way 가 많으면 칸을 좁힌다
+            if m == "none":
+                cv.create_text(x0, y, anchor="nw", width=px(720), font=self.bold, fill=COLORS["ink"],
+                               text="이 케이스는 CAT 를 바꾸지 않는다. 앞 케이스에서 적용한 CAT 가 그대로 쓰인다. "
+                                    "이 케이스가 VM 을 다시 켜면 tcrun 이 이 실행의 마지막 CAT 에서 정한 번호를 그 VM 에 다시 준다.")
+                y += px(60)
+            elif masks is None:
+                cv.create_text(x0, y, anchor="nw", width=px(720), font=self.bold, fill=COLORS["red"],
+                               text="그림을 그릴 수 없다: 아래 오류를 확인할 것")
+                y += px(40)
+            else:
+                for nd in nodes:
+                    who = {1: ", ".join(nd["pvm"]), 2: ", ".join(nd["svm"]), 0: ", ".join(nd["other"])}
+                    if m == "default":
+                        who = {1: "", 2: "", 0: ", ".join(nd["pvm"] + nd["svm"] + nd["other"])}
+                    cv.create_text(x0, y, anchor="nw", font=self.bold, fill=COLORS["ink"],
+                                   text="NUMA 노드 %d (LLC instance %d)" % (nd["node"], nd["node"]))
+                    y += px(20)
+                    for kk in range(w):
+                        cv.create_text(x0 + lab + kk * cell + cell // 2, y, anchor="n", font=self.small, fill=COLORS["mut"],
+                                       text=str(w - 1 - kk))
+                    y += px(16)
+                    for clos, name in ((1, "PVM (closID 1)"), (2, "SVM (closID 2)"), (0, "시스템 (closID 0)")):
+                        cv.create_text(x0, y + cell // 2, anchor="w", font=self.small, fill=COLORS["ink"], text=name)
+                        mk = masks.get(clos, 0)
+                        for kk in range(w):
+                            on = (mk >> (w - 1 - kk)) & 1
+                            cv.create_rectangle(x0 + lab + kk * cell + 1, y + 1, x0 + lab + (kk + 1) * cell - 1, y + cell - 2,
+                                                fill=self.CAT_COLORS[clos] if on else "white", outline=COLORS["line"])
+                        tail = who[clos]
+                        if clos == 1 and len(nd["pvm"]) > 1 and m == "prof":
+                            tail += "  (PVM %d대가 이 way 를 함께 씀)" % len(nd["pvm"])
+                        if clos == 0 and tail and m == "prof":
+                            tail = "역할 없음: " + tail
+                        cv.create_text(x0 + lab + w * cell + px(10), y + cell // 2, anchor="w", font=self.small,
+                                       fill=COLORS["ink"], text=tail or "-")
+                        y += cell
+                    y += px(10)
+            cv.configure(scrollregion=(0, 0, px(760), y + px(10)), height=min(px(560), max(px(200), y + px(10))))
+            parts = []
+            if errs:
+                parts.append("오류: " + " / ".join(errs))
+            if warns:
+                parts.append("경고: " + " / ".join(warns))
+            if m == "prof" and not errs:
+                pvm = sorted(set(n for nd in nodes for n in nd["pvm"]))
+                parts.append("PVM %d대, SVM %d대. 그림은 사용자가 적은 NUMA 노드로 그린 것이다(생성기는 VM 의 실제 노드를 읽지 않는다)."
+                             % (len(pvm), len(set(n for nd in nodes for n in nd["svm"]))))
+            msg.configure(text="\n".join(parts), foreground=COLORS["red"] if errs else COLORS["ink"])
+
+        for var in (v_w, v_p, v_s, v_sys, v_n):
+            var.trace_add("write", from_parts) if hasattr(var, "trace_add") else var.trace("w", from_parts)
+        for var in (v_name,):
+            var.trace_add("write", from_name) if hasattr(var, "trace_add") else var.trace("w", from_name)
+        for var in [mode, v_numa] + [x for _, rv, nv in rows for x in (rv, nv)]:
+            var.trace_add("write", draw) if hasattr(var, "trace_add") else var.trace("w", draw)
+        if not prof0 and mode.get() == "prof":
+            from_parts()
+        bf = ttk.Frame(fr)
+        bf.grid(row=5, column=0, columnspan=2, sticky="e", pady=(px(10), 0))
+
+        def ok():
+            masks, w, errs, warns = state()
+            m = mode.get()
+            bad = [e for e in errs if m != "none"]
+            for vm, rv, nv in rows:
+                got, why = core.cat_numa_nodes(nv.get(), num(v_numa, 1, 16, 2))
+                if got is None:
+                    bad.append("%s: %s" % (vm["name"], why))
+            if bad:
+                messagebox.showerror(TITLE, "\n".join(bad), parent=top)
+                return
+            c["cat"] = "" if m == "none" else ("미적용" if m == "default" else core.cat_profile(v_name.get())[0]["name"])
+            c["cat_numa"] = str(num(v_numa, 1, 16, 2))
+            for vm, rv, nv in rows:
+                vm["cat_role"] = rv.get() if rv.get() in core.CAT_ROLES else ""
+                vm["cat_numa"] = nv.get().strip()
+            top.destroy()
+            self.mark_cases()
+            self.t_case.refresh(iid)
+
+        ttk.Button(bf, text="확인", command=ok, style="Blue.TButton").pack(side="left", padx=4)
+        ttk.Button(bf, text="취소", command=top.destroy).pack(side="left")
+        top.bind("<Escape>", lambda e: top.destroy())
+        draw()
+        # 화면 점검(gui_smoke)이 창의 칸을 찾는 데 쓴다
+        self.cat_win, self.cat_ui = top, {"mode": mode, "name": v_name, "w": v_w, "p": v_p, "s": v_s, "sys": v_sys, "n": v_n,
+                                          "numa": v_numa, "rows": rows, "canvas": cv, "msg": msg}
+        self._center(top)
+        top.grab_set()
+
+    def edit_cat_hosts(self):
+        """[CAT 호스트 정보] 입력 창. ESX 호스트마다 한 줄. 확인 블록(읽기만)과 원복 블록을 복사한다. 원복값은 tcrun 이 저장하지 않고
+        사용자가 확인 블록으로 읽어 적는다(사용자 결정 2026-11-23 "처음일지아닐지 알수가없음 내가 확인명령어돌리는걸로해여해")."""
+        px = self.px
+        top = tk.Toplevel(self.root, bg=COLORS["card"])
+        top.title("CAT 호스트 정보")
+        top.transient(self.root)
+        fr = ttk.Frame(top, padding=px(10))
+        fr.pack(fill="both", expand=True)
+        steps = ("1. [확인 블록 복사] 를 누르고 그 ESX 호스트의 root SSH 창에 붙여넣는다. 읽기만 하고 아무것도 바꾸지 않는다.\n"
+                 "2. 끝에 나온 'for tcgen (CAT host info):' 아래 한 줄을 이 칸에 붙여넣는다. 호스트마다 한 줄이다.\n"
+                 "3. default 는 원복값(closID 0, 1, 2 마스크)이다. CAT 를 적용하기 전에 읽은 값이어야 한다. 확인 블록이 "
+                 "'CAT looks applied now' 를 보이면 지금 값은 원복값이 아닐 수 있다.")
+        ttk.Label(fr, text=steps, wraplength=px(900), justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(fr, text="형식: <ESX 호스트> w=<L3 way 수> numa=<NUMA 노드 수> sockets=<소켓 수> cpu=<Intel|AMD> "
+                           "default=<closID 0>,<closID 1>,<closID 2> vm=<VM 의 rmID/closID>",
+                  style="Hint.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(6), px(4)))
+        txt = self.text_box(fr, wrap="none", font=self.mono_font, width=100, height=8, undo=True)
+        txt.insert("1.0", self.settings.get("cat_hosts") or "")
+        txt.grid(row=2, column=0, columnspan=2, sticky="nsew")
+        msg = ttk.Label(fr, text="", wraplength=px(900), justify="left")
+        msg.grid(row=3, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+        bf = ttk.Frame(fr)
+        bf.grid(row=4, column=0, sticky="w", pady=(px(10), 0))
+        host_v = tk.StringVar()
+        cb = ttk.Combobox(bf, textvariable=host_v, state="readonly", width=18)
+
+        def update(*a):
+            hosts, errs = core.parse_cat_hosts(txt.get("1.0", "end"))
+            names = sorted(hosts)
+            cb.configure(values=names)
+            if host_v.get() not in names:
+                host_v.set(names[0] if names else "")
+            if errs:
+                msg.configure(text="\n".join(errs), foreground=COLORS["red"])
+            else:
+                msg.configure(text=("호스트 %d대: %s" % (len(names), ", ".join(names))) if names else
+                              "비어 있다. CAT 를 쓰지 않으면 비워 둔다.", foreground=COLORS["ink"])
+
+        def copy(text, note):
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            msg.configure(text=note, foreground=COLORS["ink"])
+
+        def copy_restore():
+            hosts, errs = core.parse_cat_hosts(txt.get("1.0", "end"))
+            h = host_v.get()
+            if h not in hosts:
+                messagebox.showerror(TITLE, "원복 블록을 만들 호스트를 고를 것", parent=top)
+                return
+            try:
+                block = core.cat_restore_block(h, hosts[h])
+            except ValueError as e:
+                messagebox.showerror(TITLE, str(e), parent=top)
+                return
+            copy(block, "%s 의 원복 블록을 복사했다. 그 ESX 호스트의 root SSH 창에 붙여넣으면 closID 0, 1, 2 마스크를 원복값으로 쓰고, "
+                        "rmID/closID 가 1/1, 2/2 인 vCPU 를 원래 번호로 되돌린다. L3 way 수가 다르면 아무것도 바꾸지 않는다. "
+                        "테스트가 실행되지 않을 때 붙여넣는다." % h)
+
+        ttk.Button(bf, text="확인 블록 복사", command=lambda: copy(core.cat_check_block(),
+                   "확인 블록을 복사했다. ESX 호스트의 root SSH 창에 붙여넣는다(읽기만 함).")).pack(side="left")
+        ttk.Label(bf, text="원복 블록:").pack(side="left", padx=(px(18), px(4)))
+        cb.pack(side="left")
+        ttk.Button(bf, text="원복 블록 복사", command=copy_restore).pack(side="left", padx=(px(4), 0))
+        bf2 = ttk.Frame(fr)
+        bf2.grid(row=4, column=1, sticky="e", pady=(px(10), 0))
+
+        def ok():
+            text = txt.get("1.0", "end").strip()
+            hosts, errs = core.parse_cat_hosts(text)
+            if errs and not messagebox.askyesno(TITLE, "형식 오류가 있다:\n%s\n\n그대로 저장할까? CAT 를 쓰는 케이스가 있으면 "
+                                                        "[명령어 생성] 이 오류로 알린다." % "\n".join(errs[:5]), parent=top):
+                return
+            self.settings["cat_hosts"] = text
+            self.autosave("settings")
+            self.v_cat_hosts.set(self.cat_hosts_summary())
+            top.destroy()
+            self.t_case.refresh()
+
+        ttk.Button(bf2, text="저장", command=ok, style="Blue.TButton").pack(side="left", padx=4)
+        ttk.Button(bf2, text="취소", command=top.destroy).pack(side="left")
+        def modified(e=None):           # 글을 적거나 붙여넣거나 지우면(어떤 방법이든) 목록과 알림을 다시 만든다
+            if txt.edit_modified():
+                update()
+                txt.edit_modified(False)
+
+        txt.bind("<<Modified>>", modified)
+        txt.bind("<KeyRelease>", update)
+        top.bind("<Escape>", lambda e: top.destroy())
+        fr.columnconfigure(0, weight=1)
+        fr.rowconfigure(2, weight=1)
+        update()
+        self.cat_hosts_win, self.cat_hosts_text, self.cat_hosts_pick = top, txt, host_v     # 화면 점검(gui_smoke)용
+        self._center(top)
+        top.grab_set()
+
 
     def export_report(self):
         """[리포트용 CSV 저장]: 저장할 케이스를 고르게 한 뒤 성능 리포트 생성기용 케이스 CSV 를 표 순서대로 쓴다.

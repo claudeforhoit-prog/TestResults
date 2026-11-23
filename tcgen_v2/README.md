@@ -1,4 +1,4 @@
-# 테스트 실행 명령 생성기 (tcgen) v2.16
+# 테스트 실행 명령 생성기 (tcgen) v2.17
 
 > 이 생성기를 고치거나 AI 로 다시 만들 때는 `DEVELOPER.md`(구조, 설계 규칙, plan 형식, 시험)를 먼저 읽는다.
 
@@ -29,7 +29,17 @@ v2 는 v1.4 와 따로 설치하고 따로 실행한다. 프로그램 이름, �
 - 잡은 탭 4 에 적은 시작 시각에 시작한다. 진행 스크립트는 시작 시각을 변경하지 않는다.
 - 진행 스크립트는 잡이 끝났는지 확인하지 않는다. 다음 케이스의 시작 시각은 앞 케이스의 잡이 끝나는 때를 보고 사용자가 정한다.
 
-## 2. v2.12 부터 v2.16 까지 달라진 것
+## 2. v2.12 부터 v2.17 까지 달라진 것
+
+v2.17 은 CAT(Intel RDT 의 L3 cache allocation)를 케이스마다 적용하는 기능을 더했다(2026-11-23 사용자 요청 "cat profile 적용도 해줘", "UI로 쉽게 적용할 수 있게해주고", "VM이 2개 이상일 수 있음 여러개여도 저장되도록"). 사용법은 5.6절에 있다.
+
+- 탭 4 에 `CAT` 칸이 생겼다. 케이스 행에서 `변경 안 함`, 프로파일, `미적용` 가운데 고르고, VM 행에서 역할(PVM, SVM)과 NUMA 노드를 정한다. 칸을 두 번 누르면 CAT 창이 열리고, 호스트의 NUMA 노드마다 어느 VM 이 어느 way 를 쓰는지 그림으로 보인다.
+- 프로파일 이름에 그 호스트의 L3 way 수를 넣는다. 형식은 `catw<전체 way>p<PVM way>s<SVM way>` 이고, 뒤에 `h<n>` 이나 `e<n>` 를 붙일 수 있다. 예: `catw15p15s1`, `catw16p15s1h1`.
+- 설정 영역에 `CAT 호스트 정보` 가 생겼다. ESX 호스트마다 L3 way 수, NUMA 노드 수, 원복값을 적는다. 값은 [입력] 창의 [확인 블록 복사] 로 복사한 블록을 ESX 호스트에 붙여넣어 읽는다. 생성기는 ESX 호스트에 접속하지 않고, 진행 스크립트는 원래 값을 스스로 저장하지 않는다(사용자 결정 "내가 확인명령어돌리는걸로해여해").
+- 구성 스냅샷이 모든 케이스에서 L3 way 수, closID 0, 1, 2 마스크, VM 의 rmID/closID 를 읽어 csv 의 `CAT` 구간에 남긴다. Operations 주소를 적었으면 `Custom Configuration|CAT|<이름>` 속성으로도 기록한다(7.4절).
+- 점프 VM 에서 `sh ~/.tcgen/tcrun cat <ESX 호스트>` 로 지금의 CAT 상태를 볼 수 있다. 읽기만 한다.
+
+진행 스크립트가 바뀌었으므로 A 블록을 다시 붙여넣는다.
 
 v2.16 은 모니터링 중지 칸에서 `중지 없음` 을 고른 케이스의 모니터링 처리를 바꿨다(2026-11-23 사용자 결정 "연속된 잡에서 모니터링 지속할때는 굳이 안끄려고", "알림으로 알려쥬는 형탸라면 좋아 알려만주고 넘어가도록", "Stop해서 끄면 모니터링도꺼줘").
 
@@ -89,7 +99,7 @@ v2.11 을 쓰던 경우에 확인할 것은 다음과 같다.
 | `tcgen_core.py` | 시작 시각 계산, 검증, plan 과 붙여넣기 블록, 타임라인, 기록 파일 저장 |
 | `tcgen_payload.py` | 점프 VM 에 설치할 두 파일의 내용(자동 생성. 직접 고치지 않는다) |
 | `jump\tcrun.sh` | 점프 VM 의 진행 스크립트 원본. 설치되면 `~/.tcgen/tcrun` 이 된다 |
-| `jump\tcgen_apply.py` | ESX 호스트에서 실행하는 설정 적용 스크립트 원본 |
+| `jump\tcgen_apply.py` | ESX 호스트에서 실행하는 설정 적용 스크립트 원본(CAT 의 읽기와 적용 포함) |
 | `tools\make_payload.py` | `jump\` 의 두 파일을 `tcgen_payload.py` 로 옮긴다 |
 | `run_gui.bat` | 실행. `tcgen2.exe` 가 있으면 그것을, 없으면 설치된 Python 으로 실행한다 |
 | `build_windows.bat` | Windows 실행 파일(`dist\tcgen2\tcgen2.exe`) 빌드 |
@@ -222,9 +232,10 @@ v2 를 처음 실행할 때 `tcgen2_data` 에 데이터가 없고 v1 의 데이�
 | ESX 접속 주소 | 선택. `호스트이름=주소` 를 `;` 로 구분한다. 비우면 ESX 호스트 이름으로 접속한다 |
 | 점프 VM 작업 폴더 | 진행 스크립트, ESX 키, VM 비밀번호, 실행 기록을 두는 점프 VM 의 폴더. 비우면 `~/.tcgen`. 변경하면 A 블록을 다시 붙여넣는다(6.2절) |
 | 스냅샷 때 VM 에서 실행할 명령 | 선택. 구성 스냅샷 때 케이스의 켜져 있는 VM 마다 실행할 명령 한 줄(7.4절). 게스트 구성을 VCF Operations 에 기록하는 guest_config_push 를 VM 안의 경로로 적는다. 500자 이하이고 한글, `!`, 탭, 변수는 쓸 수 없다 |
-| Operations 주소 | 선택. VCF Operations 의 이름이나 IP. 비우면 Operations 에 기록하지 않는다. 적으면 구성 스냅샷 때 점프 VM 이 VM 설정과 케이스의 호스트 옵션을 기록한다(7.4절) |
+| Operations 주소 | 선택. VCF Operations 의 이름이나 IP. 비우면 Operations 에 기록하지 않는다. 적으면 구성 스냅샷 때 점프 VM 이 VM 설정, 케이스의 호스트 옵션, CAT 상태를 기록한다(7.4절) |
 | Operations 계정 | Operations 의 로컬 계정(인증 소스 LOCAL) |
 | Operations 암호 | 적고 Enter 를 누르거나 다른 칸으로 가면 암호화해 저장하고 칸을 비운다. 옆에 `저장됨` 또는 `없음` 이 보인다. 암호 자체는 저장하지 않는다. guest_config_push 의 `OPS_PASS_ENC`, `OPS_ENC_KEY` 와 같은 방식이다. 주소와 계정을 모두 지우면 저장해 둔 암호도 지운다 |
+| CAT 호스트 정보 [입력] | CAT 를 쓰는 ESX 호스트마다 한 줄: `<ESX 호스트> w=<L3 way 수> numa=<NUMA 노드 수> sockets=<소켓 수> cpu=<Intel 또는 AMD> default=<closID 0>,<closID 1>,<closID 2 마스크> vm=<VM 의 rmID/closID>`. [입력] 창에서 확인 블록과 원복 블록을 복사한다(5.6절). CAT 를 쓰지 않으면 비운다 |
 | [설정 백업] | 고른 폴더에 `tcgen2_backup_년월일시분초` 폴더를 만들고 데이터 파일과 `testcases` 폴더를 복사한다. 따로 지정한 테스트 케이스 파일도 `case_file_<파일 이름>` 으로 함께 복사한다 |
 | [백업 불러오기] | 고른 백업 폴더의 데이터 파일로 현재 데이터를 교체한다. 교체 전 파일은 데이터 폴더 `backup` 아래에 복사해 둔다 |
 | [데이터 폴더 열기], [데이터 폴더 변경], [테스트 케이스 폴더 열기] | 데이터 폴더를 열거나 다른 폴더로 정한다(4.1절). PC 의 로그 폴더를 연다 |
@@ -352,6 +363,7 @@ Numa.LocalityWeightActionAffinity = 0
 | 잡 | | 탭 1 의 명령어 명 또는 `(없음)` |
 | 모니터링 | 실행 위치가 ESX 인 모니터링 | 그 VM 의 모니터링 |
 | 설정 | 대상이 ESX 호스트인 프로파일 | 대상이 VM 인 프로파일 |
+| CAT | `변경 안 함`, 프로파일 이름, `미적용` 가운데 하나(5.6절) | 그 VM 의 CAT 역할(PVM, SVM, `-`)과 NUMA 노드 |
 | 최대 대기 | 시간:분(예: `12:00`). 모니터링을 중지할 때를 정하는 데만 쓴다(7.5절) | |
 | 시작 시각 | 잡을 시작할 시각 | |
 | 잡 시작 (환산) | 시작 시각 칸의 값으로 계산한 잡 시작 시각. 고칠 수 없다 | |
@@ -391,6 +403,44 @@ Numa.LocalityWeightActionAffinity = 0
 - 적용 체크한 케이스의 시작 시각은 고칠 수 없다. 고치려면 적용 체크를 끄고 고친 뒤 다시 체크한다.
 - 다른 케이스를 추가, 삭제, 수정하거나 순서를 변경해도 적용 체크한 케이스의 시작 시각은 달라지지 않는다.
 - 적용 체크한 케이스 아래에 `+간격` 케이스를 이어 적을 수 있다. 윗줄이 적용 체크한 케이스여도 그 시작 시각이 기준이다.
+
+### 5.6 CAT (L3 cache allocation)
+
+케이스 행이나 VM 행의 `CAT` 칸을 두 번 누르면 CAT 창이 열린다.
+
+| 칸 | 내용 |
+| :-- | :-- |
+| 이 케이스의 CAT | `변경 안 함`: CAT 를 바꾸지 않는다(앞 케이스의 CAT 가 그대로다). `프로파일 적용`: 아래 프로파일을 적용한다. `미적용`: [CAT 호스트 정보] 의 원복값으로 되돌린다 |
+| 프로파일 | 전체 way(w), PVM way(p), SVM way(s), 시스템(closID 0)을 고르면 이름이 만들어진다. 이름을 직접 적어도 된다 |
+| VM 역할과 NUMA 노드 | VM 마다 역할(PVM, SVM, `-`)과 NUMA 노드(`0`, `1`, `0,1`, `0-3`. 비우면 모든 노드)를 적는다. NUMA 노드는 그림에만 쓴다 |
+| 호스트 NUMA 노드 수 | 그림에 그릴 노드 수. [CAT 호스트 정보] 의 `numa` 가 기본값이다 |
+| 그림 | 노드마다 way 를 칸으로 그린다. 왼쪽이 가장 높은 way 다. 파란 칸은 PVM(closID 1), 초록 칸은 SVM(closID 2), 회색 칸은 시스템과 역할 없는 VM(closID 0)이 쓰는 way 다. 줄 끝에 그 노드의 VM 이 보인다. 같은 노드에 PVM 이 여러 대이면 그 way 를 함께 쓴다고 적는다 |
+
+프로파일 이름과 마스크는 다음과 같다(set_cat_qos 와 같은 계산).
+
+| 이름 | closID 1 (PVM) | closID 2 (SVM) | closID 0 (시스템) |
+| :-- | :-- | :-- | :-- |
+| `catw<w>p<p>s<s>` | 위쪽 p way | 아래쪽 s way | SVM 과 같다 |
+| `catw<w>p<p>s<s>h<n>` | 위쪽 p way | 아래쪽 s way | 아래쪽 n way. SVM way 의 일부를 함께 쓴다(n 은 s 이하) |
+| `catw<w>p<p>s<s>e<n>` | 위쪽 p way | 아래 n way 바로 위의 s way | 아래쪽 n way. SVM 과 겹치지 않는다(s+n 은 w 이하) |
+
+예: `catw15p13s2` 는 15 way 호스트에서 PVM 이 way 14~2 를, SVM 과 시스템이 way 1~0 을 쓴다.
+
+- 전체 way 가 그 ESX 호스트의 L3 way 수와 다르면 [명령어 생성] 이 오류로 알린다([CAT 호스트 정보] 에 그 호스트가 있을 때). P 블록도 `[PROBLEM]` 으로 알리고, 진행 스크립트는 way 수가 다르면 아무것도 바꾸지 않고 WARN 을 남긴다.
+- 마스크는 그 호스트의 모든 LLC instance(Intel 에서는 NUMA 노드마다 하나)에 같게 쓴다. SNC 를 켠 호스트는 소켓마다 LLC instance 가 둘 이상이라 way 하나의 크기가 작다. 소켓 수와 NUMA 노드 수는 CAT 창의 첫 줄에 보인다.
+- 역할을 정한 VM 은 몇 대여도 된다. 같은 역할의 VM 은 같은 번호(PVM 1/1, SVM 2/2)를 받고 같은 way 를 함께 쓴다.
+- `미적용` 은 [CAT 호스트 정보] 에 그 호스트의 `w` 와 `default` 가 있어야 한다. 마스크를 원복값으로 쓰고, rmID/closID 가 1/1, 2/2 인 vCPU 를 `vm` 의 번호로 되돌린다. 예약(reserved)은 풀지 않는다.
+- AMD 호스트는 막지 않고 경고만 한다. ESXi 8.0 U3 의 EPYC 9175F 에는 closID, rmID 항목이 없었다(실측). 적용하지 못하면 진행 로그에 WARN 이 남고 케이스는 진행한다.
+- ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. [명령어 생성] 이 오류로 알린다.
+
+[CAT 호스트 정보] 는 다음 순서로 적는다.
+
+1. 설정 영역의 `CAT 호스트 정보` [입력] 을 누르고 [확인 블록 복사] 를 누른다.
+2. 그 ESX 호스트의 root SSH 창에 붙여넣는다. 확인 블록은 읽기만 한다. L3 way 수, closID 수, CPU, 소켓 수, LLC instance 마다 closID 0~3 의 마스크와 예약, VM 마다 vCPU 의 rmID/closID 가 나온다.
+3. 끝의 `for tcgen (CAT host info):` 아래 한 줄을 [입력] 창에 붙여넣고 [저장] 을 누른다. 호스트마다 한 줄이다.
+4. `default` 는 CAT 를 적용하기 전의 값이어야 한다. 확인 블록이 `NOTE ... CAT looks applied now` 를 보이면 지금 값은 원복값이 아닐 수 있다. 그때는 호스트를 재부팅한 뒤에 읽은 값을 적는다(New-ConfigSnapshot 은 재부팅하면 CAT 가 초기화된다고 보고 처리한다).
+
+[원복 블록 복사] 는 고른 호스트를 원복값으로 되돌리는 블록을 복사한다. 테스트가 실행되지 않을 때 그 ESX 호스트의 root SSH 창에 붙여넣는다. L3 way 수가 다르면 아무것도 바꾸지 않는다.
 
 ## 6. 생성과 실행
 
@@ -551,6 +601,7 @@ files in /home/<계정>/tcgen_log : tcrun-20261120-100000-jobs.csv (which jobs a
 | :-- | :-- |
 | `sh ~/.tcgen/tcrun status` | 마지막 실행의 모든 ESX 호스트, 진행 중이거나 대기 중인 실행, crontab 줄이 남은 실행의 상태를 보인다. 지금 케이스와 단계, 로그의 마지막 세 줄이 함께 나온다. `-a` 를 주면 점프 VM 에 남은 모든 실행을 보인다. `tcrun stop` 으로 지운 실행은 나오지 않는다 |
 | `sh ~/.tcgen/tcrun stop [ESX 호스트]` | 실행을 끝내고 지운다(아래 표의 순서). ESX 호스트를 적으면 그 ESX 호스트의 실행만 다룬다 |
+| `sh ~/.tcgen/tcrun cat <ESX 호스트>` | 그 ESX 호스트의 지금 CAT 상태를 보인다: L3 way 수, LLC instance 마다 closID 0~3 의 마스크와 예약, VM 마다 vCPU 의 rmID/closID, way 그림. 읽기만 한다(v2.17) |
 | `sh ~/.tcgen/tcrun key` | ESX 호스트에 넣을 키 줄을 다시 출력한다 |
 | `sh ~/.tcgen/tcrun version` | 설치된 판 |
 
@@ -613,8 +664,9 @@ stop finished: tcrun status shows no run now. The logs and records stay in the l
 1. 설정이나 VM 전원이 호스트와 다를 수 있는 케이스에서 호스트의 현재 값과 비교한다(7.2절).
 2. 값이 같으면 그 케이스와, 뒤에 오는 같은 설정의 케이스들의 잡을 crontab 에 한꺼번에 등록한다. 첫 케이스가 여기에 해당하면 S 블록 직후에 등록된다.
 3. 값이 다르면 그 케이스의 잡 시작 30분 전까지 기다린 뒤 VM 종료, 설정 적용, VM 전원 ON 을 하고, 그 케이스와 뒤에 오는 같은 설정의 케이스들을 등록한다.
-4. 케이스마다 잡 시작 10분 전에 구성 스냅샷을 읽는다(7.4절).
-5. 마지막 잡 시작 1분 뒤에 진행을 끝낸다(7.6절).
+4. CAT 가 있는 케이스는 설정과 VM 전원을 맞춘 뒤 CAT 를 적용한다. 앞 케이스와 CAT 가 다르면 잡 시작 30분 전까지 기다린다(7.9절).
+5. 케이스마다 잡 시작 10분 전에 구성 스냅샷을 읽는다(7.4절).
+6. 마지막 잡 시작 1분 뒤에 진행을 끝낸다(7.6절).
 
 잡이 실행되는 동안에는 VM 에 접속하지 않는다. VM 에 접속하는 때는 crontab 등록, 구성 스냅샷, 설정 변경 뒤의 로그인 확인뿐이다.
 
@@ -666,8 +718,13 @@ stop finished: tcrun status shows no run now. The logs and records stay in the l
 | :-- | :-- | :-- |
 | VM 설정: 구성 스냅샷 csv 의 `vm advanced config` 구간. config_snapshot 이 기록하던 11개 키와, 이번 실행의 설정 프로파일이 다루는 vmx 키 | 이름이 VM 이름과 같은 VirtualMachine 객체 | `Custom Configuration\|VM\|<키>` |
 | 케이스의 호스트 옵션(케이스 행의 설정 프로파일에 적은 옵션). 값은 구성 스냅샷 때 ESX 호스트에서 읽은 값이다 | 이름이 ESX 호스트 이름과 같은 HostSystem 객체. 없으면 `<ESX 호스트>.<도메인>`, `ESX 접속 주소` 의 주소로 찾는다 | `Custom Configuration\|Host\|<구역.옵션>` |
+| CAT 상태: 구성 스냅샷이 읽은 L3 way 수, LLC instance, closID 0, 1, 2 마스크, VM 의 rmID/closID (v2.17) | HostSystem 객체 | `Custom Configuration\|CAT\|<이름>`: `Profile`, `Topology`, `LLC Instances`, `Masks`, `Tagging`, `Verify`, `Applied At`, `L3 Ways`. set_cat_qos 가 쓰고 New-ConfigSnapshot 이 읽는 이름이다 |
+| VM 마다 CAT 역할과 번호 | VirtualMachine 객체 | `Custom Configuration\|CAT\|Role`, `Tagged vCPUs`, `L3 Ways`, `Profile` |
+| 이 실행이 적용한 CAT 프로파일 | HostSystem 객체 | 지표 `Custom Metrics\|Config\|Cat_Profile_Code`. set_cat_qos 와 같은 계산이다(P*100+S, h 는 0.1*H 를, e 는 0.2*E 를 더함, 미적용은 0) |
 
 - Guest OS 설정은 여기서 기록하지 않는다. `스냅샷 때 VM 에서 실행할 명령` 의 guest_config_push 가 게스트와 BM 서버 안에서 기록한다(`Custom Configuration|Guest|*`).
+- CAT 의 `Profile`, `Applied At`, `Verify` 와 지표 `Cat_Profile_Code` 는 이 실행이 CAT 를 적용했을 때만 쓴다. 적용하지 않은 실행은 지금 상태(`LLC Instances`, `Masks`, `Tagging`, `L3 Ways`)만 쓴다. set_cat_qos 로 적용한 기록의 `Profile` 과 `Applied At` 을 덮지 않기 위해서다.
+- `Applied At` 은 set_cat_qos 와 같은 `년-월-일 시:분:초 KST` 형식이다. New-ConfigSnapshot 은 호스트나 VM 이 이 시각 뒤에 다시 켜졌으면 CAT 가 사라진 것으로 적는다.
 - `sched.mem.pin` 은 설정 프로파일이 그 키를 다룰 때만 기록한다. CPU affinity 키는 기록하지 않는다. vmx 에 없는 키의 값은 `(없음)` 이다.
 - 호출은 guest_config_push 와 같다: 토큰 발급(`/suite-api/api/auth/token/acquire`), 객체 조회(`/api/resources`), 속성 기록(`/api/resources/<id>/properties`). 케이스마다 한 번 로그인한다.
 - 점프 VM 에 `curl`, `openssl`(1.1.1 이상), 그리고 `python3` 나 `jq` 가 있어야 하고, 점프 VM 에서 Operations 로 HTTPS 접속이 돼야 한다. 인증서는 확인하지 않는다(guest_config_push 의 기본과 같다. `settings.json` 의 `ops_verify_tls` 를 `true` 로 하면 확인한다).
@@ -724,6 +781,27 @@ ESX 호스트 칸을 비운 케이스는 설정과 전원을 다루지 않는다
 - ESX 호스트가 없는 케이스들은 한 진행(`noesx`)으로 묶여 표의 순서대로 처리된다. 설정 변경이 없으므로 S 블록 직후에 모두 등록된다.
 - 구성 스냅샷은 Guest OS 구간만 남긴다. `스냅샷 때 VM 에서 실행할 명령` 은 BM 서버에서도 실행한다.
 - 리포트용 CSV 와 `perfreport_cases.csv` 의 `호스트 이름` 열에는 BM 서버 이름이 들어간다(9.2절).
+
+### 7.9 CAT 적용
+
+- CAT 가 있는 케이스는 설정과 VM 전원을 맞춘 뒤 ESX 호스트에서 `tcgen_apply.py catset` 으로 적용한다. VM 의 vCPU 가 있어야 번호를 줄 수 있으므로 VM 을 켠 뒤에 한다. CAT 때문에 VM 을 끄지 않는다.
+- 앞 케이스와 CAT 가 다르면 그 케이스의 잡 시작 30분 전(설정 영역의 `설정 적용 N분 전`)까지 기다린 뒤 바꾼다. 앞 케이스의 잡이 실행 중일 수 있기 때문이다. 앞 케이스와 같으면 다시 쓰지 않는다.
+- 적용한 뒤 호스트에서 다시 읽어 비교하고, 진행 로그에 way 그림을 남긴다(아래 예).
+- 적용하지 못하면(way 수가 다름, CAT 항목이 없음, VM 이 꺼져 있음) 진행 로그에 `WARN CAT ... NOT set` 이 남고 케이스는 진행한다.
+- VM 을 다시 켜면 그 VM 의 rmID/closID 가 사라진다. CAT 칸이 `변경 안 함` 인 케이스가 설정 변경으로 VM 을 다시 켜면, 진행 스크립트가 이 실행에서 마지막으로 적용한 CAT 의 번호를 그 VM 에 다시 준다. 마스크는 쓰지 않는다.
+- 마스크는 호스트를 재부팅하거나 다른 케이스가 바꿀 때까지 남는다. `tcrun stop` 은 CAT 를 되돌리지 않는다. 되돌리려면 `미적용` 케이스를 실행하거나 [원복 블록 복사] 의 블록을 붙여넣는다.
+- 지금 상태는 점프 VM 에서 `sh ~/.tcgen/tcrun cat <ESX 호스트>` 로 본다. 읽기만 한다.
+
+진행 로그의 그림은 다음과 같다(`#` 는 그 closID 가 쓸 수 있는 way).
+
+```
+CAT catw15p13s2, case k1, esx esx01, read back from the host (L3 15 ways, LLC instances 0,1, CPU GenuineIntel)
+  way                14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
+  closID 1  PVM       #  #  #  #  #  #  #  #  #  #  #  #  #  .  .   0x7ffc  vm esx01ev01 (8 vCPU)
+  closID 2  SVM       .  .  .  .  .  .  .  .  .  .  .  .  .  #  #   0x3  vm esx01ev02 (8 vCPU)
+  closID 0  system    .  .  .  .  .  .  .  .  .  .  .  .  .  #  #   0x3
+CAT catw15p13s2 set on esx esx01 for case k1: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged
+```
 
 ## 8. 점프 VM 로그 폴더의 파일
 
@@ -798,6 +876,7 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 | VM 설정 | ESX 호스트에서 각 VM 의 vmx 파일을 읽는다. VM 기본 정보(power state, cpu, cores per socket / sockets, memory, memory reservation, cpu shares, mem shares, latency sensitivity), vm advanced config(config_snapshot 의 12개 키와 이번 실행의 설정 프로파일이 다루는 vmx 키), CPU affinity |
 | Guest OS 설정 | 켜져 있는 VM 마다 한 번 접속해 읽는다: THP enabled, THP defrag, khugepaged scan_sleep_millisecs, khugepaged pages_to_scan, kernel.numa_balancing, hugepages 2MB nr_hugepages, hugepages 1GB nr_hugepages, default_hugepagesz (cmdline), kernel |
 | 배치 | config_snapshot 의 VM 표와 같다. 열은 구분, 항목, VM 이름. 구간의 첫 행은 값을 읽은 시각이다. vmx 에 없는 키와 읽지 못한 값은 `(없음)` 으로 적는다 |
+| CAT | ESX 호스트에서 읽는다. profile(이 실행이 적용한 CAT), L3 ways, LLC instances, closID 0, 1, 2 mask(첫 LLC instance. instance 끼리 값이 다르면 instance 마다), check(이 실행이 마지막으로 적용한 CAT 와 같은지. `PASS` 또는 `FAIL: <이유>`), role, rmID/closID of the vCPUs, L3 ways of the VM |
 | 형식 | UTF-8(BOM), 줄 끝 CR+LF. 엑셀에서 열린다 |
 
 - vCenter 가 아니라 ESX 호스트의 vmx 파일에서 읽는다. vmx 에 적히지 않은 기본값은 `(없음)` 으로 나온다.
@@ -805,6 +884,7 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 - Guest OS 설정은 스냅샷을 남긴 때의 값이다. 잡 명령이 시작하면서 게스트 설정을 변경하면 그 값은 들어가지 않는다.
 - 읽지 못한 부분이 있으면 진행 로그에 `WARN config snapshot of case <케이스> is not complete: <이유>` 줄이 남고, 읽은 부분만 파일에 적는다.
 - `Operations 주소` 를 적었으면 `vm advanced config` 구간의 마지막 행 `operations write` 에 VM 마다 Operations 기록 결과가 들어간다(7.4절).
+- CAT 의 check 가 `FAIL` 이면 진행 로그에 `WARN CAT before the job of case <케이스>: FAIL: <이유>` 가 남는다. 케이스는 진행한다.
 
 ## 9. PC 의 기록 파일
 
@@ -859,6 +939,8 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 - 이름(케이스, 호스트, VM, 명령어 명, 프로파일 이름)은 영문, 숫자, `.` `_` `-` 만 쓴다. 호스트와 VM 이름은 영문이나 숫자로 시작해야 한다.
 - VM 비밀번호는 점프 VM 작업 폴더의 `vmpw` 에만 저장한다(본인만 읽기). 생성기 파일, CSV, 블록에는 비밀번호가 들어가지 않는다. ESX 비밀번호는 저장하지 않는다. 비밀번호를 고칠 때는 점프 VM 에서 `sh ~/.tcgen/setpw` 를 실행한다.
 - `Operations 주소` 를 적은 생성의 P 블록과 S 블록에는 Operations 계정, 암호화한 암호, 그 암호를 푸는 키가 들어 있다(붙여넣는 글에서는 보이지 않지만 풀 수 있다). 블록을 메일이나 메신저로 넘기지 않는다. 테스트 기록 CSV 와 로그 CSV 에는 이 값이 들어가지 않는다.
+- 진행 스크립트는 CAT 를 되돌리지 않는다. 마지막 케이스 뒤에도 그 CAT 가 남는다. 되돌리려면 `미적용` 케이스를 넣거나 원복 블록을 붙여넣는다(5.6절).
+- 같은 ESX 호스트에서 다른 도구(set_cat_qos 등)로 CAT 를 바꾸면 진행 스크립트는 알지 못한다. 구성 스냅샷의 CAT check 가 `FAIL` 로 알린다.
 - 명령 목록과 테스트 케이스 파일은 화면에서만 고친다. 엑셀로 열어 저장하면 DRM 이 파일을 암호화해 생성기가 읽지 못할 수 있다.
 
 ## 11. 자주 나오는 출력
@@ -881,6 +963,10 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 | `오류: 설정: 'Operations 암호' 를 입력할 것 ('Operations 주소' 를 비우면 Operations 에 기록하지 않음)` | 설정 영역의 `Operations 암호` 칸에 암호를 적고 Enter 를 누른다. 기록하지 않으려면 `Operations 주소` 를 비운다 |
 | `알림: 마지막 케이스(<이름>)는 모니터링 중지 시각이 없음. ...` | 오류가 아니다. 정해진 때에 중지하려면 모니터링 중지 칸에서 직접 입력을 고르거나 그 케이스의 `최대 대기` 칸에 시간을 적는다 |
 | `경고: N번째 케이스 <이름>: 잡, 모니터링, 설정이 하나도 없고 전원을 끌 VM 도 없어 건너뜀` | 그 케이스는 생성에서 빠진다. 잡을 지정했는지 확인한다 |
+| `오류: ... CAT 칸의 catw15p15s1 는 15 way 용인데 [CAT 호스트 정보] 의 esx01 는 16 way. ...` | CAT 칸에서 그 호스트의 way 수로 시작하는 프로파일(`catw16...`)을 고른다 |
+| `오류: ... CAT 칸이 미적용이면 설정 영역의 [CAT 호스트 정보] 에 esx01 줄(w 와 default)을 적을 것. ...` | 5.6절의 순서로 [CAT 호스트 정보] 에 그 호스트의 줄을 적는다 |
+| `경고: ... CAT 역할(PVM, SVM)을 정한 VM 이 없음. 마스크만 바뀜` | CAT 창에서 VM 의 역할을 정한다 |
+| `경고: ... esx01 는 AMD CPU([CAT 호스트 정보]). ...` | 막지 않는다. 실행 뒤 진행 로그의 WARN 을 확인한다 |
 
 점프 VM 터미널의 출력은 다음과 같다.
 
@@ -902,6 +988,9 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 | `crontab lines of case <이름> NOT removed on: <VM> ...` | `tcrun stop` 이 그 VM 에 접속하지 못했다. 그 VM 의 잡은 아직 시작할 수 있다. 그 실행은 `tcrun status` 에 남는다. 접속이 되는 때에 `sh ~/.tcgen/tcrun stop esx01` 을 다시 실행한다 |
 | `==== esx01: not started. run ... ended as paused and crontab lines of its case(s) are still on the hosts ...` | 앞 실행이 줄을 남긴 채 멈췄다. `sh ~/.tcgen/tcrun stop esx01` 을 실행한 뒤 같은 S 블록을 다시 붙여넣는다 |
 | `ssh key login failed ... Permission denied` | ESX 호스트에 키가 없다. 6.2절 |
+| `[PROBLEM] case <이름>: CAT <프로파일> is for 15 L3 ways, esx esx01 has 16. ...` | 그 호스트의 way 수에 맞는 프로파일로 고쳐 다시 생성한다 |
+| `WARN CAT <프로파일> of case <이름> NOT set on esx <호스트>: ...` | 이유를 확인한다. 그 케이스는 CAT 를 바꾸지 않고 진행됐다 |
+| `WARN CAT before the job of case <이름>: FAIL: ...` | 잡 시작 전의 CAT 상태가 마지막으로 적용한 CAT 와 다르다. 그 줄의 이유(마스크, VM 번호)를 확인한다 |
 | `[PROBLEM] VCF Operations: login to VCF Operations <주소> failed (account <계정>, curl exit N: ...)` | 주소, 계정, 암호를 확인한다. `curl exit 6` 이나 `7` 은 점프 VM 에서 그 주소로 접속하지 못한 것이다 |
 | `[PROBLEM] vm <이름>: VCF Operations has no VirtualMachine object with this name. ...` | Operations 에 그 이름의 VM 객체가 없다. VM 이름이 vCenter 의 이름과 같은지 확인한다. 그대로 실행하면 그 VM 의 설정만 기록되지 않는다 |
 | `[PROBLEM] case <이름>: its settings or VM power differ from the host, and the time to change them (...) has passed` | 첫 케이스의 잡 시작까지 30분이 남지 않았다. 시작 시각을 늦춰 다시 생성한다 |
@@ -920,9 +1009,9 @@ Windows 에서는 셸이 필요한 시험을 건너뛴다. 전체 시험은 tcsh
 | `test_v14_compat.py` | 시각 지정의 블록 A, B, C, D 를 v1.4 의 결과와 바이트 단위로 비교한다. 비교 기준은 `tests/fixtures/v14_blocks.json` 이다(v1.4 소스 폴더가 없어도 실행된다) |
 | `test_blocks_shell.py` | v1.4 에서 옮겨 온 시험. 대화형 tcsh 와 bash 에 블록을 붙여넣는다 |
 | `test_seq.py` | 생성기의 단위 시험. 프로파일 읽기, 검증 오류, 시작 시각과 `+간격`, plan, 타임라인, 블록의 글자 규칙, v1 데이터 가져오기 |
-| `test_apply.py` | `tcgen_apply.py` 를 가짜 `vim-cmd`, `esxcli`, vmx 폴더로 실행한다 |
-| `fake_ops.py` | 가짜 VCF Operations(토큰 발급, 객체 조회, 속성 기록). `test_tcrun.py` 의 `OpsTests` 가 쓴다 |
-| `test_tcrun.py` | `tcrun` 통합 시험. 가짜 ssh, crontab, cron, 가상 시계로 실행 전체를 진행한다. 적은 시각 그대로 등록하는지, 설정이 같은 케이스의 일괄 등록, 설정 변경 뒤 등록, 등록 기록, 잡 실행 중 VM 접속이 없는지, 구성 스냅샷, 모니터링, 실행 대기, 앞 실행이 남긴 줄, stop(줄 삭제와 실행 기록 삭제, v2.14 실행의 줄 삭제), check. 한 VM 의 접속이 느리거나 안 될 때 다른 VM 의 잡만 시작되지 않는지, cancel 이 줄을 지우지 못한 VM 을 다시 처리하는지도 본다 |
+| `test_apply.py` | `tcgen_apply.py` 를 가짜 `vim-cmd`, `esxcli`, `vsish`, `ps`, vmx 폴더로 실행한다(CAT 의 `catinfo`, `catset` 포함) |
+| `fake_ops.py` | 가짜 VCF Operations(토큰 발급, 객체 조회, 속성 기록, 지표 기록). `test_tcrun.py` 의 `OpsTests`, `CatOpsTests` 가 쓴다 |
+| `test_tcrun.py` | `tcrun` 통합 시험. 가짜 ssh, crontab, cron, 가상 시계로 실행 전체를 진행한다. 적은 시각 그대로 등록하는지, 설정이 같은 케이스의 일괄 등록, 설정 변경 뒤 등록, 등록 기록, 잡 실행 중 VM 접속이 없는지, 구성 스냅샷, 모니터링, 실행 대기, 앞 실행이 남긴 줄, stop(줄 삭제와 실행 기록 삭제, v2.14 실행의 줄 삭제), check. 한 VM 의 접속이 느리거나 안 될 때 다른 VM 의 잡만 시작되지 않는지, cancel 이 줄을 지우지 못한 VM 을 다시 처리하는지도 본다. CAT(적용, 미적용, 다시 켠 VM 의 번호, way 수가 다를 때, AMD, P 블록, `tcrun cat`, Operations 기록)는 `CatTests`, `CatOpsTests`, `CatDashTests` |
 | `test_seq_blocks_shell.py` | 대화형 tcsh 와 bash 에 블록 A, P, S 를 붙여넣는다(LF, CR+LF) |
 | `gui_smoke.py` | 화면을 띄워 버튼과 선택 창을 코드로 조작한다. 수동 실행: `python tests\gui_smoke.py [그림 저장 폴더]` |
 | `gui_fuzz_applied.py` | 탭 4 의 조작을 무작위 순서로 하면서 적용 체크한 케이스의 값이 변경되지 않는지 본다. 수동 실행: `python tests\gui_fuzz_applied.py [시드] [횟수]` |
@@ -957,6 +1046,12 @@ Windows 에서는 셸이 필요한 시험을 건너뛴다. 전체 시험은 tcsh
 | 터미널을 닫은 뒤의 진행 | `setsid` 로 시작한 진행은 터미널을 닫아도 계속된다. 점프 VM 이 로그아웃할 때 사용자 프로세스를 모두 끝내게 설정돼 있으면(systemd-logind 의 `KillUserProcesses=yes`) 끝난다 | S 블록을 붙여넣고 터미널을 닫은 뒤 다시 접속해 `sh ~/.tcgen/tcrun status` |
 | crontab 등록 뒤 잡의 시작 | 등록한 분에 cron 이 잡을 시작한다. 진행 스크립트는 잡이 시작됐는지 확인하지 않는다 | VM 의 잡 로그 |
 | VCF Operations 기록 | suite-api 의 토큰 발급, 객체 조회(`adapterKindKey=VMWARE`, `resourceKind=VirtualMachine` 과 `HostSystem`, `name`, `regex`), 속성 기록이 guest_config_push 가 쓰는 것과 같게 동작한다. 계정은 인증 소스 LOCAL 이다. 점프 VM 에 curl, openssl 1.1.1 이상, python3 나 jq 가 있다 | P 블록의 `VCF Operations ...: login works` 와 객체 줄. 실행 뒤 Operations 의 VM 객체 속성 `Custom Configuration\|VM` |
+| CAT 의 vsish 노드 | `/sched/qos/resources/llc/<instance>/closID/<n>/mask` 와 `reserved`, `/rmID/<n>/reserved` 를 `vsish -e get`, `set` 으로 읽고 쓴다. `vsish -e set /sched/qos/setID <world ID> <rmID> <closID>` 가 vCPU 에 번호를 준다. set_cat_qos 와 같은 노드다 | 확인 블록의 출력, `tcrun cat <ESX 호스트>` 의 출력, 진행 로그의 그림 |
+| vCPU 의 CAT 번호 | `vsish -e get /sched/Vcpus/<world ID>/stats/summaryStats` 에 `rmID:<n>`, `closID:<n>` 줄이 있다. `ps` 의 셋째 칸이 `vmx-vcpu-<n>:<VM 이름>` 이다 | 위와 같음 |
+| L3 way 수 | `esxcli hardware cpu cpuid raw list -c 0` 의 leaf 0x10 subleaf 1 행. way 수는 EAX 의 아래 5비트 + 1 이다(GNR-W 시험 서버의 vmware.log 에서 EAX 0xf, 16 way 를 확인) | 확인 블록의 `L3 CAT ways:` 줄 |
+| CAT 마스크 쓰기 | 예약한 closID 의 마스크는 연속한 비트여야 한다. 지금 값과 같은 마스크는 쓰지 않는다 | 진행 로그의 `CAT ... set` 줄과 `problem:` 줄 |
+| 재부팅 뒤의 CAT | 마스크와 예약이 초기화된다(New-ConfigSnapshot 의 전제) | 재부팅 뒤의 확인 블록 출력 |
+| Cat_Profile_Code 지표 기록 | `/suite-api/api/resources/<id>/stats` 가 set_cat_qos 와 같은 형식의 요청을 받는다 | Operations 의 호스트 객체 지표 |
 | 300줄쯤 되는 A 블록 붙여넣기 | 터미널이 글자를 빠뜨리지 않는다. 빠뜨리면 `FAILED` 가 나온다 | A 블록의 `OK` 두 줄 |
 
 ## 13. v1.4 로 돌아가는 방법
@@ -1014,11 +1109,12 @@ v2 가 적용한 ESX 호스트 옵션과 vmx 의 키는 v1.4 로 돌아가도 �
 | v2.14 | 테스트 케이스 파일의 [새로 만들기](4.3절). 저장소 main 에서 v1.4 의 `tcgen` 폴더 삭제(태그 `tcgen-v1.4` 로 받음) |
 | v2.15 | 탭 4 의 `모니터링 중지` 칸(자동, 직접 입력, 중지 없음)과 설정 영역의 `모니터링 중지 N분 전`(기본 10)을 되살림(2026-11-09 사용자 결정. v2.12 에서 요청 없이 빠졌음). S 블록을 붙여넣으면 케이스 목록을 보이고 `yes` 를 받은 뒤 시작. 터미널 출력의 VM 이름은 초록색. `tcrun stop` 이 cancel 의 일(줄 삭제, 모니터링 중지)까지 하고 실행 기록을 지움, `tcrun cancel` 없앰(2026-11-20 사용자 결정) |
 | v2.16 | 모니터링 중지 칸이 `중지 없음` 인 케이스의 모니터링은 같은 ESX 호스트의 다음 실행이 중지하지 않고 알림(`NOTE`)만 남김. `tcrun status` 가 알리고 `tcrun stop` 이 중지(2026-11-23 사용자 결정). plan 에 `NOSTOP` 줄. BM 케이스의 리포트용 CSV `호스트 이름` 은 VM 행의 서버 이름 |
+| v2.17 | CAT: 탭 4 의 `CAT` 칸과 CAT 창(프로파일, VM 역할, NUMA 노드별 그림), 설정 영역의 `CAT 호스트 정보`(확인 블록, 원복 블록). 진행 스크립트가 케이스의 설정과 VM 전원 뒤에 CAT 를 적용하고, 구성 스냅샷이 CAT 상태를 읽어 csv 와 Operations 에 남김. `tcrun cat <ESX 호스트>`. plan 에 `CAT`, `CATT`, `CATR` 줄(2026-11-23 사용자 요청) |
 
 ## 16. 개발 자료
 
 구조, 설계 규칙, 고치는 절차는 `DEVELOPER.md` 에 있다. PC 가 점프 VM 에 넘기는 plan 의 형식은 `DEVELOPER.md` 5절에 있다.
 
-- plan 은 줄 단위 글 파일이다. 첫 낱말이 종류(`CASE`, `SEG`, `START`, `MSTOP`, `VM`, `AH`, `AV`, `MS`, `JOB`, `MX`, `EMS`, `EMX`, `END` 등), 둘째 낱말이 케이스 번호다.
+- plan 은 줄 단위 글 파일이다. 첫 낱말이 종류(`CASE`, `SEG`, `START`, `MSTOP`, `VM`, `AH`, `AV`, `CAT`, `CATT`, `CATR`, `MS`, `JOB`, `MX`, `EMS`, `EMX`, `END` 등), 둘째 낱말이 케이스 번호다.
 - 점프 VM 의 진행 스크립트는 plan 을 `grep`, `sed`, `cut` 으로만 읽는다. plan 의 글을 셸 명령으로 실행하지 않는다.
 - `jump\tcrun.sh` 나 `jump\tcgen_apply.py` 를 고친 뒤에는 `python tools\make_payload.py` 를 실행하고, 점프 VM 에 A 블록을 다시 붙여넣는다.

@@ -172,5 +172,85 @@ class StopDecisions(unittest.TestCase):
         self.assertIn("monleft", chain, "tcrun stop 은 남겨 둔 모니터링을 중지함")
 
 
+class CatDecisions(unittest.TestCase):
+    """2026-11-23 의 CAT 결정(v2.17). 동작은 test_tcrun 의 CatTests, CatOpsTests 와 test_seq 의 CatTests 가 본다."""
+
+    HOSTS = "esx01 w=15 numa=2 sockets=2 cpu=Intel default=0x7fff,0x1fff,0x1fff vm=0/0"
+
+    def cat_case(self, name, cat, roles=("PVM", "SVM"), **kw):
+        vms = []
+        for k, role in enumerate(roles, 1):
+            v = S.vm("esx01ev%02d" % k, "job_a")
+            v["cat_role"] = role
+            vms.append(v)
+        c = S.case(name, vms=vms, **kw)
+        c["cat"] = cat
+        return c
+
+    def sh(self):
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcrun.sh"), encoding="ascii") as f:
+            return f.read()
+
+    def test_d38_profile_name_holds_the_total_ways_of_the_host(self):
+        """"프로파일명에 전체way 를 지정해서 적용할까? ... 프로파일명에 전체way 수 도 포함 하자", "우리 h 도 있었지 포함해서 반영":
+        이름은 catw<전체 way>p<PVM>s<SVM>[h<n>|e<n>]. 호스트의 way 수와 다르면 생성기가 막고, tcrun 은 바꾸지 않는다."""
+        self.assertEqual(core.cat_profile("catw15p15s1h1")[0]["w"], 15)
+        self.assertIsNone(core.cat_profile("catp12s1")[0], "way 수가 없는 예전 이름은 받지 않음")
+        res = S.gen([self.cat_case("a1", "catw16p15s1", seq_start="18:00")], st=S.settings(cat_hosts=self.HOSTS))
+        self.assertTrue(any("16 way 용인데" in e for e in res["errors"]), res["errors"])
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcgen_apply.py"), encoding="ascii") as f:
+            self.assertIn("the host has %d L3 ways, the profile is for %d ways: nothing was changed", f.read())
+
+    def test_d39_amd_is_a_warning_only(self):
+        """"AMD 막지말고 경고만": AMD 호스트는 오류가 아니라 경고."""
+        res = S.gen([self.cat_case("a1", "catw15p15s1", seq_start="18:00")], st=S.settings(cat_hosts="esx01 w=15 cpu=AMD"))
+        self.assertEqual(res["errors"], [])
+        self.assertTrue(any("AMD CPU" in w for w in res["warnings"]))
+
+    def test_d40_default_uses_the_values_that_the_user_read(self):
+        """"cat 을 옵션에서 미적용하면 cat 설정 디폴트로 가게 해저", "이건 너무 위험해 처음일지아닐지 알수가없음 내가
+        확인명령어돌리는걸로해여해": 미적용은 [CAT 호스트 정보] 에 사용자가 확인 블록으로 읽어 적은 원복값으로 되돌린다. tcrun 은
+        원래 값을 스스로 저장하지 않는다. 확인 블록과 원복 블록은 생성기에서 복사한다."""
+        res = S.gen([self.cat_case("a1", "미적용", roles=(), seq_start="18:00")], st=S.settings(cat_hosts=self.HOSTS))
+        self.assertEqual(lines(res, "CAT"), ["CAT 001 default 15 0x7fff 0x1fff 0x1fff"])
+        res = S.gen([self.cat_case("a1", "미적용", roles=(), seq_start="18:00")], st=S.settings(cat_hosts=""))
+        self.assertTrue(any("원복값을 모르면 되돌릴 수 없음" in e for e in res["errors"]))
+        sh = self.sh()
+        self.assertNotIn("cat.orig", sh, "tcrun 이 원래 값을 저장하는 파일을 만들지 않음")
+        self.assertIn("for tcgen (CAT host info):", core.cat_check_block())
+        with open(os.path.join(os.path.dirname(HERE), "tcgen_app.py"), encoding="utf-8") as f:
+            app = f.read()
+        self.assertIn('text="확인 블록 복사"', app)
+        self.assertIn('text="원복 블록 복사"', app)
+
+    def test_d41_snapshot_collects_cat_and_writes_it_like_new_configsnapshot(self):
+        """"생성기에서 테스트 케이스 돌리기전 1,2,3 도 수집해주고 우리 new-configsnapshot 구조 따라서 Ops 에 수집하도록 만들어줘 VM별로
+        cat 적용": 구성 스냅샷이 모든 케이스에서 L3 way 수, closID 마스크, VM 의 rmID/closID 를 읽고, Operations 에는
+        Custom Configuration|CAT|<이름> 으로 기록한다(호스트와 VM)."""
+        sh = self.sh()
+        snap = sh.split("snapshot() {        # snapshot:", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('say "cat"', snap, "스냅샷이 CAT 상태를 읽음")
+        self.assertIn("snap_cat_rows", snap)
+        ops = sh.split("ops_cat() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('"Custom Configuration|CAT"', ops)
+        self.assertIn("ops_find VirtualMachine", ops, "VM 객체에도 기록")
+        rows = sh.split("snap_cat_rows() {", 1)[1].split("\n}\n", 1)[0]
+        for name in ("Profile", "Masks", "LLC Instances", "Tagging", "Applied At"):
+            self.assertIn('"%s\\t"' % name, rows, "New-ConfigSnapshot 이 읽는 이름 %s" % name)
+
+    def test_d42_cat_screen_with_roles_numa_and_a_diagram(self):
+        """"UI로 쉽게 적용할 수 있게해주고 다이어그램이나 이미지로 적용 확인 하는 이미지도 보여줬으면 해 그리고 VM이 2개 이상일 수 있음
+        여러개여도 저장되도록", "이미지로 적용 예시 보여쥬는건 수동으로입력하고 시뮬레이션만 해도 좋아": 탭 4 의 CAT 칸이 CAT 창을 열고,
+        창에서 VM 마다 역할과 NUMA 노드, 호스트 NUMA 노드 수를 적으면 노드마다 그림을 그린다. 역할을 정한 VM 이 여러 대여도 모두 plan 에 들어간다."""
+        with open(os.path.join(os.path.dirname(HERE), "tcgen_app.py"), encoding="utf-8") as f:
+            app = f.read()
+        self.assertIn('dict(key="cat", title="CAT", width=120, popup=self.edit_cat)', app)
+        self.assertIn("호스트 NUMA 노드 수", app)
+        self.assertIn("core.cat_sim(", app)
+        res = S.gen([self.cat_case("a1", "catw15p13s2", roles=("PVM", "PVM", "SVM"), seq_start="18:00")],
+                    st=S.settings(cat_hosts=self.HOSTS))
+        self.assertEqual(lines(res, "CATT"), ["CATT 001 esx01ev01 1 1", "CATT 001 esx01ev02 1 1", "CATT 001 esx01ev03 2 2"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,7 +43,8 @@ class ApplyTests(unittest.TestCase):
     def apply(self, args, spec="", wait=True):
         d = self.host
         env = dict(self.e.env, HOME=d, TCGEN_TMP=os.path.join(d, "tmp"), TCGEN_VMFS_ROOT=os.path.join(d, "vmfs"),
-                   TCGEN_POLL_SEC="0.05", TCGEN_LPAGE_POLL_SEC="0.05", FAKE_ESX_HOME=d, FAKE_HOST="esx01", TZ="UTC")
+                   TCGEN_POLL_SEC="0.05", TCGEN_LPAGE_POLL_SEC="0.05", FAKE_ESX_HOME=d, FAKE_HOST="esx01", TZ="UTC",
+                   TCGEN_PS=os.path.join(self.e.fakebin, "esxps"))
         p = subprocess.Popen([sys.executable, APPLY] + list(args), env=env, cwd=d, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if not wait:
@@ -533,6 +534,71 @@ class ApplyTests(unittest.TestCase):
             text = f.read()
         self.assertIn(" check\n", text)
         self.assertIn("TCGEN-RESULT wouldchange", text)
+
+
+
+@unittest.skipUnless(fakeenv.HAVE, "perl, sh 가 있는 Linux/macOS 에서만 실행")
+class CatApplyTests(unittest.TestCase):
+    """CAT (2026-11-23 사용자 요청 "cat profile 적용도 해줘", "VM별로 cat 적용"): catinfo 는 읽기만 하고 catset 은 마스크와 VM 의
+    vCPU 번호를 바꾼 뒤 다시 읽어 비교한다. vsish 노드와 순서는 set_cat_qos(perfscript) 와 같다."""
+
+    setUp, tearDown, apply, calls = ApplyTests.setUp, ApplyTests.tearDown, ApplyTests.apply, ApplyTests.calls
+
+    def cat_lines(self, lines, word):
+        return [x[len(word) + 1:] for x in lines if x.startswith(word + " ")]
+
+    def test_catinfo_reads_ways_instances_masks_and_tags(self):
+        res, lines = self.apply(["catinfo"])
+        self.assertTrue(res.startswith("catinfo ways 15, 2 LLC instance(s), 2 VM(s)"), res)
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATHOST"), ["ways=15 closids=15 llc=0,1 vendor=GenuineIntel sockets=2"])
+        masks = self.cat_lines(lines, "TCGEN-CATMASK")
+        self.assertEqual(masks[:4], ["0 0 0x7fff 1", "0 1 0x1fff 0", "0 2 0x1fff 0", "0 3 0x1fff 0"])
+        self.assertEqual(len(masks), 8, "LLC 인스턴스 2개 x closID 0~3")
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 0/0x8", "esx01ev02 8 0/0x8"])
+        self.assertEqual(self.calls("vsish -e set"), [], "catinfo 는 바꾸지 않음")
+        res, lines = self.apply(["catinfo"], "vm esx01ev02\n")
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev02 8 0/0x8"], "VM 을 적으면 그 VM 만")
+
+    def test_catset_applies_and_reads_back(self):
+        spec = "w 15\nreserve\nmask 0 0x1\nmask 1 0x7fff\nmask 2 0x1\ntag esx01ev01 1 1\ntag esx01ev02 2 2\n"
+        res, lines = self.apply(["catset"], spec)
+        self.assertEqual(res, "catset ok: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged")
+        for i in (0, 1):
+            self.assertEqual(self.e.cat_masks("esx01", i), {0: "0x1", 1: "0x7fff", 2: "0x1"})
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 1/1x8", "esx01ev02 8 2/2x8"])
+        self.assertIn("0 1 0x7fff 1", self.cat_lines(lines, "TCGEN-CATMASK"), "closID 1 예약됨")
+        res, lines = self.apply(["catset"], spec)
+        self.assertTrue(res.startswith("catset ok"), "이미 예약된 번호는 다시 예약하지 않음: %s" % res)
+        restore = "mask 0 0x7fff\nmask 1 0x1fff\nmask 2 0x1fff\nretag 1/1 0/0\nretag 2/2 0/0\n"
+        res, lines = self.apply(["catset"], restore)
+        self.assertEqual(res, "catset ok: 2 LLC instance(s), 3 mask(s), 0 VM(s) tagged")
+        self.assertEqual(self.e.cat_masks("esx01", 1), {0: "0x7fff", 1: "0x1fff", 2: "0x1fff"})
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 0/0x8", "esx01ev02 8 0/0x8"], "원복값으로 다시 붙임")
+
+    def test_catset_with_another_way_count_changes_nothing(self):
+        self.e.set_cat("esx01", ways=16)
+        res, lines = self.apply(["catset"], "w 15\nreserve\nmask 1 0x7fff\n")
+        self.assertEqual(res, "error the host has 16 L3 ways, the profile is for 15 ways: nothing was changed")
+        self.assertEqual(self.calls("vsish -e set"), [])
+
+    def test_vm_that_is_off_is_an_error(self):
+        res, lines = self.apply(["catset"], "w 15\ntag esx01ev09 1 1\n")
+        self.assertTrue(res.startswith("error CAT not fully set: vm esx01ev09: no vCPU world (the VM is not running)"), res)
+
+    def test_amd_host_warns_and_shows_no_masks(self):
+        self.e.set_cat("esx01", vendor="AuthenticAMD", ways=16, noclos=True, llc=list(range(16)))
+        res, lines = self.apply(["catinfo"])
+        self.assertTrue(any(x.startswith("AuthenticAMD: ESXi 8.0 U3 on an AMD EPYC host showed no closID") for x in
+                            self.cat_lines(lines, "TCGEN-CATWARN")), lines)
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATMASK")[0], "0 0 - -")
+        res, lines = self.apply(["catset"], "w 16\nreserve\nmask 1 0xfffe\n")
+        self.assertTrue(res.startswith("error CAT not fully set: llc/0 rmID 1 reserve"), res)
+
+    def test_snapshot_with_cat_line(self):
+        res, lines = self.apply(["snapshot"], "vm esx01ev01\ncat\n")
+        self.assertEqual(res, "snapshot 1 of 1 VM(s) read")
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 0/0x8"])
+        self.assertEqual(len(self.cat_lines(lines, "TCGEN-CATHOST")), 1)
 
 
 if __name__ == "__main__":

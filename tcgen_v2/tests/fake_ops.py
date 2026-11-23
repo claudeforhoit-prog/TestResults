@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-가짜 VCF Operations (시험용). suite-api 가운데 tcrun 이 쓰는 호출만 흉내 낸다: 토큰 발급, 객체 조회, 속성 기록.
+가짜 VCF Operations (시험용). suite-api 가운데 tcrun 이 쓰는 호출만 흉내 낸다: 토큰 발급, 객체 조회, 속성 기록, 지표 기록.
 받은 요청은 메모리에 남기고(self.calls, self.props), 시험이 그 내용을 확인한다. 표준 라이브러리만 쓴다.
 
     srv = FakeOps(user="admin", password="pw", vms=["esx01ev01"], hosts=["esx01"])
@@ -21,6 +21,7 @@ class FakeOps(object):
         self.objects.update((("HostSystem", n), "host-%s" % n) for n in hosts)
         self.fail_props = set(fail_props)        # 객체 id: 속성 기록을 500 으로 거절
         self.calls, self.props, self.logins = [], {}, []
+        self.stats = {}                          # 객체 id: {statKey: 마지막 값} (지표 기록, v2.17 CAT 의 Cat_Profile_Code)
         self.token = "tok-%d" % id(self)
         self.httpd, self.thread, self.base = None, None, ""
 
@@ -67,6 +68,13 @@ class FakeOps(object):
                         return self.send(404, {"message": "no such object"})
                     for item in body.get("property-content") or []:
                         ops.props.setdefault(rid, {})[item.get("statKey")] = (item.get("values") or [None])[0]
+                    return self.send(200, {})
+                if len(parts) >= 6 and parts[1:4] == ["suite-api", "api", "resources"] and parts[5] == "stats":
+                    rid = parts[4]
+                    if rid not in ops.objects.values():
+                        return self.send(404, {"message": "no such object"})
+                    for item in body.get("stat-content") or []:
+                        ops.stats.setdefault(rid, {})[item.get("statKey")] = (item.get("data") or [None])[-1]
                     return self.send(200, {})
                 return self.send(404, {"message": "not found"})
 
