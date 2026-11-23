@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import re
+import time
 
 import pandas as pd
 
@@ -16,6 +17,32 @@ VERSION = 1
 DIRNAME = 'case_summary'
 PREFIX = 'prior:'
 MAX_POINTS = 300
+PENDING = '.retry'            # 바꿔치기에 실패한 요약: <케이스명>.json.retry 로 남겨 두고 나중에 .json 으로 바꾼다
+WAITS = (0.2, 0.5, 1.0, 1.5, 2.0)          # 즉시 재시도 간격(초), 합계 약 5초
+LATE_WAITS = (2.0, 3.0, 5.0, 10.0)         # 생성 끝에 다시 저장할 때의 간격(초), 합계 약 20초
+
+
+def replace_retry(src, dst, waits=WAITS):
+    """os.replace 를 재시도한다. Windows 에서 백신 · DRM 이 새 파일을 잠깐 열고 있으면 PermissionError 가 나기 때문이다.
+    성공하면 True, 끝까지 실패하면 False."""
+    for w in (0,) + tuple(waits):
+        if w:
+            time.sleep(w)
+        try:
+            os.replace(src, dst)
+            return True
+        except PermissionError:
+            continue
+    return False
+
+
+def flush_pending(folder, waits=LATE_WAITS):
+    """folder(case_summary 또는 그 위 폴더)의 .json.retry 를 .json 으로 바꾼다. 반환: (바꾼 파일, 아직 남은 파일)."""
+    d = folder if os.path.basename(folder) == DIRNAME else os.path.join(folder, DIRNAME)
+    done, left = [], []
+    for p in sorted(glob.glob(os.path.join(d, '*.json' + PENDING))):
+        (done if replace_retry(p, p[:-len(PENDING)], waits) else left).append(p[:-len(PENDING)])
+    return done, left
 
 
 def _safe(s):
@@ -46,8 +73,12 @@ def write(outdir, case, meta, df, st, built_at=None):
     tmp = f'{path}.{os.getpid()}.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, default=str)
-    os.replace(tmp, path)
-    return path
+    if replace_retry(tmp, path):
+        return path, True
+    pend = path + PENDING                  # 다른 프로그램이 파일을 잡고 있다: 내용을 .retry 로 남기고 나중에 다시 바꾼다
+    if not replace_retry(tmp, pend):
+        pend = tmp
+    return pend, False
 
 
 def scan(folders):
@@ -58,8 +89,14 @@ def scan(folders):
         folder = str(folder).strip()
         if not folder or not os.path.isdir(folder):
             continue
-        pats = [os.path.join(folder, '*.json'), os.path.join(folder, DIRNAME, '*.json'), os.path.join(folder, '*', DIRNAME, '*.json')]
-        for p in sorted({x for pat in pats for x in glob.glob(pat)}):
+        for d in [folder, os.path.join(folder, DIRNAME)] + glob.glob(os.path.join(folder, '*', DIRNAME)):
+            if glob.glob(os.path.join(d, '*.json' + PENDING)):
+                flush_pending(d, waits=(0.5,))     # 지난 생성에서 저장하지 못한 요약을 .json 으로 바꾼다 (안 되면 .retry 를 그대로 읽는다)
+        pats = [os.path.join(folder, x) for x in ('*.json', DIRNAME + '/*.json', '*/' + DIRNAME + '/*.json')]
+        pats += [x + PENDING for x in pats]
+        files = {x for pat in pats for x in glob.glob(pat)}
+        files = {x for x in files if not (x.endswith(PENDING) and x[:-len(PENDING)] in files)}
+        for p in sorted(files):
             ap = os.path.abspath(p)
             if ap in seen:
                 continue
@@ -86,6 +123,8 @@ def is_prior(key):
 def load(key):
     """요약 파일을 읽는다. key: 'prior:<경로>' 또는 경로."""
     path = key[len(PREFIX):] if is_prior(key) else key
+    if not os.path.isfile(path) and os.path.isfile(path + PENDING):
+        path += PENDING
     with open(path, encoding='utf-8') as f:
         return json.load(f)
 

@@ -121,6 +121,39 @@ def unit_checks(tmp):
     tpl = open(os.path.join(APP_DIR, 'perfreport', 'template.html'), encoding='utf-8').read()
     check('HTML: 첫 번째 선 대비 차이 열 없음, 차이 기준 기본 비교 안 함', '첫 번째 선' not in tpl and '(비교 안 함)' in tpl)
 
+    # 요약 파일 저장: 다른 프로그램(백신 · DRM)이 파일을 잡고 있어 바꿔치기가 실패하는 경우
+    from perfreport import summary as SMm
+    real = os.replace
+    fails = {'n': 0}
+
+    def flaky(a, b):
+        if fails['n'] > 0 and str(b).endswith('.json'):
+            fails['n'] -= 1
+            raise PermissionError(32, '다른 프로세스가 파일을 사용 중')
+        return real(a, b)
+    sd = os.path.join(tmp, 'sm_retry')
+    case = {'id': 'R-1', 'label': '', 'host': 'h'}
+    meta = {'start': pd.Timestamp('2026-01-05 10:00'), 'end': pd.Timestamp('2026-01-05 11:00')}
+    empty = pd.DataFrame(columns=['case', 'metric', 'entity', 'sec', 'value', 'unit'])
+    est = pd.DataFrame(columns=['case', 'metric', 'entity', 'unit', 'role', 'host', 'n', 'mean', 'p95', 'max', 'min'])
+    os.replace = flaky
+    try:
+        SMm.WAITS = (0.01, 0.01)
+        fails['n'] = 2
+        p1, ok1 = SMm.write(sd, case, meta, empty, est)
+        fails['n'] = 99
+        p2, ok2 = SMm.write(sd, dict(case, id='R-2'), meta, empty, est)
+        found = sorted(x['id'] for x in SMm.scan([sd]))          # 아직 잠겨 있어도 .retry 를 이전 결과로 읽는다
+        fails['n'] = 0
+        done, left = SMm.flush_pending(sd, waits=(0.01,))
+    finally:
+        os.replace = real
+        SMm.WAITS = (0.2, 0.5, 1.0, 1.5, 2.0)
+    check('요약 저장: 잠깐 잠긴 파일은 재시도로 저장', ok1 and p1.endswith('R-1.json'))
+    check('요약 저장: 계속 잠기면 .retry 로 남기고 이전 결과로 읽음, 나중에 .json 으로 바꿈',
+          (not ok2) and p2.endswith('.json.retry') and found == ['R-1', 'R-2'] and len(done) == 1 and not left
+          and os.path.isfile(os.path.join(sd, 'case_summary', 'R-2.json')), f'{p2} {found} {done} {left}')
+
     # phase: 열이 알파벳순이고 VM 이름이 '…Phase-Hostname' 열에 있는 파일(로그 수집 시스템에서 내보낸 형식)
     stages = phase.STAGE_ORDER
     cols = sorted(f'{s}_{k}' for s in stages for k in ('self', 'total'))

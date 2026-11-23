@@ -590,6 +590,26 @@ def _html_baselines(cases, gmetrics):
     return out
 
 
+def _safe_name(cid):
+    return summary_mod._safe(cid)
+
+
+def _write_retry(fn, path, log, waits=summary_mod.WAITS):
+    """fn(path) 로 파일을 쓴다. 다른 프로그램(백신 · DRM)이 파일을 잡고 있어 PermissionError 가 나면 재시도하고,
+    끝까지 실패하면 경고만 남기고 넘어간다(리포트 생성을 멈추지 않는다)."""
+    import time
+    for w in (0,) + tuple(waits):
+        if w:
+            time.sleep(w)
+        try:
+            fn(path)
+            return True
+        except PermissionError:
+            continue
+    log(f'[경고] {os.path.basename(path)} 저장 실패 (다른 프로그램이 사용 중). 리포트 문서와 HTML 은 그대로 남음')
+    return False
+
+
 def versioned_path(path):
     """같은 이름의 파일이 이미 있으면 버전을 붙인 새 이름: CASE-A.docx → CASE-A_v2.docx → CASE-A_v3.docx. 없으면 그대로."""
     if not os.path.exists(path):
@@ -827,9 +847,22 @@ def run_job(job, base, log=print):
         log(f'[비교] {ctitle}: 케이스 {len(ids)}건 · 지표 {len(spec.get("metrics") or [])}개')
     if job.get('write_summary', True):        # 케이스 요약: 다음 리포트에서 이 결과 폴더를 '이전 결과 폴더' 로 지정하면 비교 기준으로 쓴다
         built_at = dt.datetime.now().isoformat(timespec='seconds')
+        late = []
         for c in cases:
-            summary_mod.write(outdir, c, meta[c['id']], df, stats, built_at)
-        log(f'[요약 저장] {os.path.join(outdir, summary_mod.DIRNAME)}: 케이스 {len(cases)}건')
+            sp, ok = summary_mod.write(outdir, c, meta[c['id']], df, stats, built_at)
+            if not ok:
+                late.append(c['id'])
+                log(f'[경고] 요약 파일 저장 실패: {_safe_name(c["id"])}.json (다른 프로그램이 사용 중: 백신 · DRM 검사 등). 생성을 마친 뒤 다시 저장한다')
+        log(f'[요약 저장] {os.path.join(outdir, summary_mod.DIRNAME)}: 케이스 {len(cases) - len(late)}건'
+            + (f' · 다시 저장할 케이스 {len(late)}건' if late else ''))
+    summary_left = []
+    if os.path.isdir(os.path.join(outdir, summary_mod.DIRNAME)):      # 저장하지 못한 요약(.json.retry)을 .json 으로 다시 바꾼다 (이전 생성분 포함)
+        done, summary_left = summary_mod.flush_pending(outdir)
+        if done:
+            log(f'[요약 저장] 다시 저장 성공 {len(done)}건: ' + ', '.join(os.path.basename(x) for x in done))
+        for x in summary_left:
+            log(f'[경고] 요약 파일을 아직 저장하지 못함: {os.path.basename(x)}. 내용은 {os.path.basename(x)}{summary_mod.PENDING} 에 있고, '
+                '다음 생성이나 이 폴더를 이전 결과 폴더로 지정할 때 자동으로 .json 으로 바꾼다 (그 전에도 이전 결과로 읽힌다)')
     from . import __version__
     rec = {'job': job.get('name'), 'version': __version__, 'built_at': dt.datetime.now().isoformat(timespec='seconds'),
            'cases': case_order, 'baseline': baseline, 'metrics': len(metrics), 'values': int(len(df)),
@@ -849,9 +882,14 @@ def run_job(job, base, log=print):
            'selection': (job.get('selection') or {}).get('name', '')}
     if roles:                                                   # 어떤 역할 지정으로 만들었는지 결과 폴더에 남긴다
         roles_mod.save(os.path.join(outdir, 'metric_roles.csv'), roles)
-    json.dump(rec, open(os.path.join(outdir, 'BUILD.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    rec['summary_pending'] = [os.path.basename(x) for x in summary_left]
+
+    def write_build(path):
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(rec, f, ensure_ascii=False, indent=1)
+    _write_retry(write_build, os.path.join(outdir, 'BUILD.json'), log)
     # 수집 끊김 점검 결과: 케이스 정보 엑셀의 비고 열에 옮겨 적을 수 있게 표로도 남긴다
-    pd.DataFrame([{'케이스명': k, '수집 점검': v} for k, v in rec['checks'].items()]) \
-        .to_csv(os.path.join(outdir, 'collection_check.csv'), index=False, encoding='utf-8-sig')
+    _write_retry(lambda path: pd.DataFrame([{'케이스명': k, '수집 점검': v} for k, v in rec['checks'].items()])
+                 .to_csv(path, index=False, encoding='utf-8-sig'), os.path.join(outdir, 'collection_check.csv'), log)
     log('[완료] ' + '\n[완료] '.join(rec['outputs']))
     return rec

@@ -84,7 +84,7 @@ def ensure(b, log=print, to_gb=False, to_gbps=False, end_ref_vms=''):
     spath = os.path.join(d, summary_mod.DIRNAME, summary_mod._safe(name) + '.json')
     mpath = os.path.join(d, 'baseline.json')
     try:
-        same = json.load(open(mpath, encoding='utf-8')).get('fingerprint') == fp and os.path.isfile(spath)
+        same = json.load(open(mpath, encoding='utf-8')).get('fingerprint') == fp and (os.path.isfile(spath) or os.path.isfile(spath + summary_mod.PENDING))
     except (OSError, ValueError):
         same = False
     if not same:

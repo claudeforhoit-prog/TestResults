@@ -37,7 +37,13 @@ def save(values):
         tmp = f'{p}.{os.getpid()}.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, p)
+        from .summary import replace_retry
+        if not replace_retry(tmp, p):          # 백신 · DRM 이 파일을 잡고 있으면 재시도, 끝까지 안 되면 임시 파일을 지우고 실패로 돌려준다
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return False
         return True
     except OSError:
         return False
