@@ -40,7 +40,7 @@ import shutil
 import sys
 import time
 
-VERSION = "2.15"
+VERSION = "2.16"
 KST_TO_UTC = dt.timedelta(hours=9)
 CHUNK = 100            # 붙여넣는 글 한 줄에 담는 명령 조각 길이(문자 수)
 NONE_JOB = "(없음)"
@@ -1778,6 +1778,13 @@ def report_vms(c):
             if v.get("name") and ((v.get("job") or NONE_JOB) != NONE_JOB or v.get("monitors"))]
 
 
+def report_host(c):
+    """리포트용 CSV 의 호스트 이름: ESX 호스트 칸. ESX 호스트 칸이 빈 케이스(BM 서버)는 VM 행에 적은 서버 이름(잡이나 모니터링이 있는
+    행. 여럿이면 ; 로 연결. 성능 리포트 생성기는 여러 호스트를 ; 로 받는다). 2026-11-23 사용자 보고: BM 케이스에서 저장이 막혔다."""
+    esx = (c.get("esx") or "").strip()
+    return esx if esx else ";".join(report_vms(c))
+
+
 def report_end_refs(c):
     """종료 기준 VM: 종료 기준으로 지정한 VM 가운데 리포트에 넣는 VM."""
     names = set(report_vms(c))
@@ -1799,8 +1806,9 @@ def report_rows(cases, sched, picks):
         label = name or "%d번째 케이스" % (i + 1)
         if not name:
             errors.append("%s: 케이스 이름이 비어 있음" % label)
-        if not (c.get("esx") or "").strip():
-            errors.append("%s: ESX 호스트가 비어 있음 (리포트 생성기의 필수 열 '호스트 이름')" % label)
+        if not report_host(c):
+            errors.append("%s: ESX 호스트 칸에 호스트 이름을 적거나, BM 서버이면 잡이나 모니터링이 있는 VM 행에 서버 이름을 적을 것. "
+                          "리포트 생성기의 필수 열 '호스트 이름' 이 비어 있음" % label)
         job = s.get("job")
         if job is None:
             errors.append("%s: 잡 시작 시각을 알 수 없음 %s" % (label, s.get("start_error") or ""))
@@ -1821,7 +1829,7 @@ def report_rows(cases, sched, picks):
         if left:
             warnings.append("%s: 종료 기준 VM %s 는 잡과 모니터링이 없어 리포트 VM 에 들어가지 않으므로 종료 기준에서도 뺌"
                             % (label, ", ".join(left)))
-        rows.append([c.get("group", ""), name, c.get("desc", ""), (c.get("esx") or "").strip(),
+        rows.append([c.get("group", ""), name, c.get("desc", ""), report_host(c),
                      fmt_dt(job) if job else "", end, ";".join(vms), ";".join(report_end_refs(c))])
     return rows, errors, warnings
 
@@ -2714,10 +2722,14 @@ def plan_text(plan, common, run_id, now):
             out.append("START %s %d %s" % (s, int(time.mktime(pc["start_at"].timetuple())), pc["start_at"].strftime("%Y-%m-%d %H:%M")))
         if pc.get("mstop"):             # 모니터링 중지 시각(crontab 에 잡과 함께 등록)
             out.append("MSTOP %s %d %s" % (s, int(time.mktime(pc["mstop"].timetuple())), pc["mstop"].strftime("%Y-%m-%d %H:%M")))
+        if pc.get("stop_mode") == "none" and (pc["emx"] or any(vm["mx"] for vm in pc["vms"])):
+            # 모니터링 중지 칸의 중지 없음: 같은 ESX 호스트의 다음 실행은 이 케이스의 모니터링을 중지하지 않고 알림만 남긴다.
+            # tcrun stop 은 중지한다(사용자 결정 2026-11-23, DEVELOPER.md 0절 D37)
+            out.append("NOSTOP %s none" % s)
         if pc.get("applyat"):           # 잡이 없는 케이스: 설정과 VM 전원을 맞출 시각
             out.append("APPLYAT %s %d %s" % (s, int(time.mktime(pc["applyat"].timetuple())),
                                              pc["applyat"].strftime("%Y-%m-%d %H:%M")))
-        out.append("RPTA %s %s" % (s, _csv_line([pc["group"], pc["name"], pc["desc"], pc["esx"]])))
+        out.append("RPTA %s %s" % (s, _csv_line([pc["group"], pc["name"], pc["desc"], pc["esx"] or report_host(pc["case"])])))
         out.append("RPTB %s %s" % (s, _csv_line([";".join(pc["report_vms"]), ";".join(pc["end_refs"])])))
         for vm in pc["vms"]:
             out.append("VM %s %s %s" % (s, vm["name"], vm["target"]))
@@ -2830,7 +2842,7 @@ def plan_view(plan, common, run_id):
                     items("모니터링 중지 (%s%s)" % (pc["mstop"].strftime("%m-%d %H:%M"),
                                                 " 직접 입력" if pc.get("stop_mode") == "manual" else ""), stops)
                 elif pc.get("stop_mode") == "none":
-                    out.append("   모니터링 중지: 중지 없음(모니터링 중지 칸에서 고름)")
+                    out.append("   모니터링 중지: 중지 없음(모니터링 중지 칸에서 고름). 다음 실행은 중지하지 않음, VM 종료나 tcrun stop 때 끝남")
                 else:
                     out.append("   모니터링 중지: 자동으로 중지하지 않음(마지막 케이스. 모니터링 중지 칸에서 직접 입력을 고르거나 "
                                "'최대 대기' 를 적으면 그 시각에 중지)")

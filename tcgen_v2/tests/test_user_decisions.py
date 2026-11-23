@@ -57,6 +57,7 @@ class MonitoringDecisions(unittest.TestCase):
         nxt = S.case("a2", seq_start="+8")
         none = S.gen([S.case("a1", seq_start="18:00", vms=GP(), stop_mode="none"), nxt])
         self.assertEqual((none["errors"], lines(none, "MSTOP")), ([], []), "중지 없음: 중지 줄 없음")
+        self.assertEqual(lines(none, "NOSTOP"), ["NOSTOP 001 none"], "중지 없음: 다음 실행이 중지하지 않도록 tcrun 에 알림(D37)")
         self.assertIn("   모니터링 중지: 중지 없음(모니터링 중지 칸에서 고름)", none["plan_view"])
         man = S.gen([S.case("a1", seq_start="18:00", vms=GP(), stop_mode="manual", stop_time="2026-11-16 21:30:00"), nxt])
         self.assertEqual(man["errors"], [])
@@ -151,6 +152,24 @@ class StopDecisions(unittest.TestCase):
         self.assertIn("중지 sh ~/.tcgen/tcrun stop (진행을 끝내고 등록한 crontab 줄을 지우고 시작된 모니터링을 중지함)", res["plan_view"])
         with open(os.path.join(root, "tcgen_app.py"), encoding="utf-8") as f:
             self.assertNotIn("tcrun cancel", f.read())
+
+    def test_d37_no_stop_keeps_the_monitoring_until_tcrun_stop(self):
+        """"연속된 잡에서 모니터링 지속할때는 굳이 안끄려고 대신 vm 종료하는경유에는 꺼지겠지 자연스럽게 꺼질거니까 괜찮은데 알림으로
+        알려쥬는 형탸라면 좋아 알려만주고 넘어가도록", "Stop해서 끄면 모니터링도꺼줘" (2026-11-23): 중지 없음 케이스의 모니터링은
+        같은 ESX 호스트의 다음 실행이 줄을 지울 때 중지하지 않고 알림(NOTE)만 남긴다. tcrun stop 은 중지한다. 동작은 test_tcrun 의
+        MonitoringTests 가 본다."""
+        res = S.gen([S.case("a1", seq_start="18:00", vms=GP(), stop_mode="none"), S.case("a2", seq_start="+8")])
+        self.assertEqual(lines(res, "NOSTOP"), ["NOSTOP 001 none"])
+        auto = S.gen([S.case("a1", seq_start="18:00", vms=GP()), S.case("a2", seq_start="+8")])
+        self.assertEqual(lines(auto, "NOSTOP"), [], "자동은 NOSTOP 줄이 없음")
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcrun.sh"), encoding="ascii") as f:
+            sh = f.read()
+        close = sh.split("close_case() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('[ -n "$CC_KEEPMON" ] && has NOSTOP', close, "다음 실행(CC_KEEPMON)은 NOSTOP 케이스의 모니터링을 중지하지 않음")
+        self.assertIn("CC_KEEPMON=1", sh.split("close_open() {", 1)[1].split("\n}\n", 1)[0])
+        chain = sh.split("stop_chain() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("CC_KEEPMON=", chain)
+        self.assertIn("monleft", chain, "tcrun stop 은 남겨 둔 모니터링을 중지함")
 
 
 if __name__ == "__main__":

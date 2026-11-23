@@ -46,10 +46,10 @@ def vm(name, job="(없음)", monitors=(), profiles=(), power="on"):
     return {"name": name, "job": job, "monitors": list(monitors), "profiles": list(profiles), "end_ref": False, "power": power}
 
 
-def case(name, vms, esx="esx01", esx_monitors=(), esx_profiles=(), max_wait="", group="g1", desc="", seq_start=""):
+def case(name, vms, esx="esx01", esx_monitors=(), esx_profiles=(), max_wait="", group="g1", desc="", seq_start="", stop_mode="auto"):
     c = core.new_case(esx, "", 0)
     c.update(name=name, vms=vms, esx_monitors=list(esx_monitors), esx_profiles=list(esx_profiles), max_wait=max_wait,
-             group=group, desc=desc, seq_start=seq_start)
+             group=group, desc=desc, seq_start=seq_start, stop_mode=stop_mode)
     return c
 
 
@@ -600,6 +600,7 @@ class FlowTests(TcrunBase):
                          [("solo", "noesx", "esx01ev02", "2026-11-20 10:05", "registered")])
         self.assertEqual(self.snap_files("noesx"), ["tcrun-%s-noesx-config-001-solo.csv" % RID], "구성 스냅샷은 Guest OS 설정만 남김")
         self.assertEqual(e.state(RID, "noesx")["state"], "done")
+        self.assertEqual(self.report("noesx")[1][1][3], "esx01ev02", "리포트용 CSV 의 호스트 이름은 VM 행의 서버 이름(v2.16)")
 
     def test_guest_shutdown_not_possible(self):
         """게스트 종료가 안 되는 VM(VMware Tools 없음)은 전원을 끄고 설정을 적용한다. 잡은 적은 시각에 시작한다."""
@@ -1227,6 +1228,46 @@ class MonitoringTests(TcrunBase):
         self.assert_gone()
         self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
         self.assertEqual(e.tcrun("stop")[1].strip(), "nothing to stop: tcrun status shows no run")
+
+    def test_next_run_leaves_the_monitoring_of_a_case_without_stop_running(self):
+        """중지 없음 케이스의 모니터링(사용자 결정 2026-11-23, DEVELOPER.md 0절 D37): 같은 ESX 호스트의 다음 실행이 앞 실행의 줄을 지울
+        때 그 모니터링은 중지하지 않고 다음 실행의 로그에 NOTE 만 남긴다. status 는 계속 실행 중인 모니터링을 알린다. tcrun stop 은
+        그 모니터링을 중지한다."""
+        e = self.e
+        self.two_vms()
+        res, plan = self.gen([case("n1", [vm("esx01ev01", "job_long", ["gmon"])], esx_monitors=["hmon"], seq_start="10:06",
+                                   stop_mode="none")])
+        self.assertIn("\nNOSTOP 001 none\n", res["plan"])
+        cron = e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01")
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assertEqual(self.mon_words("esx01ev01"), [["start", "g"]])
+        res2, plan2 = self.gen([case("m1", [vm("esx01ev02", "job_a")], seq_start="10:22")], now=GEN + dt.timedelta(minutes=8))
+        rid2 = res2["run_id"]
+        rc, out = e.tcrun("run", plan2, "esx01")
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assert_order(self.log(rid=rid2), [
+            "run %s left crontab lines of its case(s) on the hosts of this ESX host. Removing them now" % RID,
+            "removed the lines of this case: vm esx01ev01",
+            "NOTE the monitoring of case n1 (run %s) is not stopped: the case has no monitoring stop in tcgen. It goes on until its VMs "
+            "are shut down, or until sh %s/tcrun stop esx01" % (RID, e.tcgen)])
+        self.assertEqual(self.tc_lines("esx01ev01"), [], "앞 실행의 줄은 지움")
+        self.assertEqual(self.mon_words("esx01ev01") + self.mon_words("esx01", esx=True), [["start", "g"], ["start", "h"]],
+                         "중지 없음 케이스의 모니터링은 중지하지 않음")
+        self.assertEqual(self.fired(cron, "esx01ev01", "mon.sh stop"), [])
+        st = e.tcrun("status")[1]
+        self.assertIn("monitoring left running (no stop in tcgen): case n1. It ends when its VMs are shut down. To stop it: sh %s/tcrun "
+                      "stop esx01" % e.tcgen, st)
+        rc, out = e.tcrun("stop")
+        self.assertIn("== run %s esx esx01: ended as done. Stopping the monitoring that it left running (no stop in tcgen)" % RID, out)
+        self.assertIn("   monitoring of case n1 (no stop in tcgen) was left running by the next run: stopped now", out)
+        self.assertIn("monitoring stop: vm esx01ev01 (exit 0)", out)
+        self.assertIn("monitoring stop: esx esx01 (exit 0)", out)
+        self.assertNotIn("no crontab lines of this run were on the hosts", out.split("== run %s esx esx01" % RID)[1])
+        self.assertEqual(self.mon_words("esx01ev01"), [["start", "g"], ["stop", "g"]], "tcrun stop 은 그 모니터링을 중지함")
+        self.assertEqual(self.mon_words("esx01", esx=True), [["start", "h"], ["stop", "h"]])
+        self.assert_gone()
+        self.assert_gone(rid2)
 
     def test_next_run_removes_the_lines_and_stops_the_monitoring(self):
         """끝난 실행이 줄과 모니터링을 남겼을 때 같은 ESX 호스트의 다음 실행: 설정 변경이 없으면 시작하자마자 자기 줄을 등록하고, 첫 잡 시작

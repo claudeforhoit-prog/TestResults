@@ -958,13 +958,27 @@ class ReportTests(TmpDir):
         self.assertEqual(rows[2][6], "")
         self.assertTrue(any("TC-c" in w and "VM 열을 비움" in w for w in warnings))
 
+    def test_rows_bm_server_is_the_host_name(self):
+        """ESX 호스트 칸이 빈 케이스(BM 서버): 호스트 이름 열에 VM 행의 서버 이름을 넣는다. 여럿이면 ; 로 연결한다
+        (2026-11-23 사용자 보고 "BM 일떄 esx 호스트에 이름 안넣었는데 리포트용 csv 저장 누르니 esx 호스트 이름없다고 에러뜸")."""
+        cs, sched = self.make()
+        cs[0]["esx"] = ""
+        cs[0]["vms"] = [{"name": "bm01", "job": "job_a", "monitors": [], "end_ref": False}]
+        cs[1]["esx"] = ""
+        cs[1]["vms"] = [{"name": "bm01", "job": "job_a", "monitors": [], "end_ref": False},
+                        {"name": "bm02", "job": "job_a", "monitors": [], "end_ref": False}]
+        rows, errors, _ = core.report_rows(cs, sched, [0, 1])
+        self.assertEqual(errors, [])
+        self.assertEqual([(r[3], r[6]) for r in rows], [("bm01", "bm01"), ("bm01;bm02", "bm01;bm02")])
+        self.assertEqual(core.report_host({"esx": " esx01 ", "vms": cs[1]["vms"]}), "esx01", "ESX 호스트가 있으면 그 이름")
+
     def test_rows_errors(self):
         cs, sched = self.make()
         cs[1]["end_time"] = "2026-11-20 11:00:00"
         cs[2]["esx"] = ""
         _, errors, _ = core.report_rows(cs, sched, [1, 2])
         self.assertTrue(any("TC-b" in e and "잡 시작" in e for e in errors), "잡 종료가 잡 시작보다 빠르면 오류")
-        self.assertTrue(any("TC-c" in e and "ESX 호스트" in e for e in errors), "호스트 이름이 없으면 오류")
+        self.assertTrue(any("TC-c" in e and "ESX 호스트" in e for e in errors), "호스트 이름이 없으면 오류(BM 서버 이름도 없음)")
         cs, sched = self.make()
         cs[2]["name"] = "TC-a"
         _, errors, _ = core.report_rows(cs, sched, [0, 2])

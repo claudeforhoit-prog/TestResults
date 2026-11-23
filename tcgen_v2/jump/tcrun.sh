@@ -1,5 +1,5 @@
 #!/bin/sh
-# tcrun 2.15 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
+# tcrun 2.16 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
 # (setting of tcgen, ~/.tcgen when empty). tcrun uses the folder it is in as its work folder (D below).
 #
 #   sh <work folder>/tcrun check <plan>       read-only checks: ESX key login, tools, VMs, settings and power, VM login, clocks
@@ -34,7 +34,7 @@
 # first lines, or until "tcrun stop".
 # Record of the registration: <log folder>/tcrun-<run id>-jobs.csv (case, esx, vm, job_start, crontab).
 
-TCRUN_VERSION=2.15
+TCRUN_VERSION=2.16
 case "$0" in        # the work folder is the folder of this file
   */tcrun) D=$(cd "${0%/tcrun}" 2>/dev/null && pwd) ;;
   tcrun) D=$(pwd) ;;
@@ -1985,9 +1985,12 @@ cmd_status() {
       if { [ "$CT_S" = running ] || [ "$CT_S" = queued ]; } && [ "$CT_LIVE" = 0 ]; then
         CT_S="died (the runner is not running any more. see $D/runs/$CT_D/$CT_X.out)"
       fi
-      CT_OPEN=
+      CT_OPEN=; CT_ML=
       [ "$CT_LIVE" = 0 ] && CT_OPEN=$(open_case_name "$D/runs/$CT_D" "$CT_X")
-      [ "$CT_ALL" = 1 ] || [ "$CT_D" = "$CT_LAST" ] || [ "$CT_RUNLIVE" = 1 ] || [ -n "$CT_OPEN" ] || continue
+      for CT_Q in $(sort -u "$D/runs/$CT_D/$CT_X.work/monleft" 2>/dev/null); do
+        CT_ML="$CT_ML $(grep "^CASE $CT_Q " "$D/runs/$CT_D/plan" 2>/dev/null | head -n 1 | cut -d' ' -f4)"
+      done
+      [ "$CT_ALL" = 1 ] || [ "$CT_D" = "$CT_LAST" ] || [ "$CT_RUNLIVE" = 1 ] || [ -n "$CT_OPEN" ] || [ -n "$CT_ML" ] || continue
       CT_N=$((CT_N + 1))
       say "== run $CT_D  esx $CT_X : $CT_S"
       grep -v '^state=' "$CT_F" | sed 's/^/   /'
@@ -2003,6 +2006,9 @@ cmd_status() {
       fi
       if [ -n "$CT_OPEN" ]; then
         say "   crontab lines on the hosts: case $CT_OPEN. To remove them: sh $D/tcrun stop $CT_X"
+      fi
+      if [ -n "$CT_ML" ]; then
+        say "   monitoring left running (no stop in tcgen): case$CT_ML. It ends when its VMs are shut down. To stop it: sh $D/tcrun stop $CT_X"
       fi
     done
   done
@@ -2060,7 +2066,7 @@ cmd_stop() {        # stop [esx]: end every run of this jump VM (with an ESX hos
     for CH in $(chains); do
       CHF=$(chfile "$CH")
       [ -z "$1" ] || [ "$1" = "$CHF" ] || continue
-      if alive "$RD/$CHF.pid" || [ -s "$RD/$CHF.work/times" ] || live_at_stop; then
+      if alive "$RD/$CHF.pid" || [ -s "$RD/$CHF.work/times" ] || [ -s "$RD/$CHF.work/monleft" ] || live_at_stop; then
         SP_K=$((SP_K + 1))
         if ! stop_chain; then
           SP_LEFT=$((SP_LEFT + 1))
@@ -2139,7 +2145,10 @@ mon_stop_now() { # run the monitoring stop commands of case $SEQ now, once (VM l
 }
 close_case() {      # close_case: remove the crontab lines of every case of the loaded run that are on the hosts for ESX host
                     # $CH. The monitoring of a case is stopped when it has started and no stop was registered for a time
-                    # that has passed. CC_SAY=1: print to the terminal too. CC_BY: who closes (for the record).
+                    # that has passed. CC_KEEPMON=1 (the next run removes the lines): a case with "no stop" in tcgen (NOSTOP
+                    # line) keeps its monitoring. Only a NOTE is logged and the case is noted in <host>.work/monleft, so
+                    # that sh tcrun stop stops that monitoring later. CC_SAY=1: print to the terminal too. CC_BY: who
+                    # closes (for the record).
                     # CC_ONLY: when set, only the cases with one of these names (the others keep their lines).
                     # Needs PLAN, RD, CH, CHF, EADDR, W, LOG. 1 = no case had lines. CC_N = how many cases were closed,
                     # CC_BAD = how many cases still have lines on a host that could not be reached (they stay in the list)
@@ -2191,9 +2200,14 @@ close_case() {      # close_case: remove the crontab lines of every case of the 
     fi
     if [ "$HASMON" = 1 ] && [ -n "$CC_MON" ] && [ "$(now)" -ge $((CC_MON - 60)) ]; then
       if [ -z "$MSTOP" ] || [ "$(now)" -lt "$MSTOP" ]; then
-        CM_ONLY=$CC_L
-        mon_stop_now
-        CM_ONLY=
+        if [ -n "$CC_KEEPMON" ] && has NOSTOP; then
+          grep -qx "$CC_Q" "$RD/$CHF.work/monleft" 2>/dev/null || say "$CC_Q" >> "$RD/$CHF.work/monleft"
+          log "NOTE the monitoring of case $CNAME (run $RUNID) is not stopped: the case has no monitoring stop in tcgen. It goes on until its VMs are shut down, or until sh $D/tcrun stop $CHF"
+        else
+          CM_ONLY=$CC_L
+          mon_stop_now
+          CM_ONLY=
+        fi
       fi
     fi
     if [ -n "$JOBS" ] && [ -n "$AT" ] && [ "$(now)" -lt "$AT" ]; then
@@ -2219,7 +2233,7 @@ close_open() {      # close_open <run id> <closed by> [names]: remove the lines 
       log "WARN the plan of run $1 holds an ESX address that tcrun does not accept: its lines were not removed"
       exit 0
     fi
-    CC_SAY=; CC_BY=$2
+    CC_SAY=; CC_BY=$2; CC_KEEPMON=1
     SEQS=$(cseqs "$CH")
     if close_case; then
       [ "$CC_N" -gt 0 ] && log "the crontab lines of $CC_N case(s) of run $1 are removed"
@@ -2276,8 +2290,10 @@ stop_chain() {      # stop_chain: end the runner of run $RUNID for ESX host $CH 
     SC_LIVE=1
     [ -n "$SC_REC" ] && SC_S=${SC_REC#*/}       # the state when tcrun stop started (the runner may have ended since)
     say "== run $RUNID esx $CHF: stopping (state $SC_S, case ${CNAME:-none}, step ${STEP:-none})"
-  else
+  elif [ -s "$RD/$CHF.work/times" ]; then
     say "== run $RUNID esx $CHF: $(ended_text "$SC_S"). Removing the crontab lines that it left on the hosts"
+  else
+    say "== run $RUNID esx $CHF: $(ended_text "$SC_S"). Stopping the monitoring that it left running (no stop in tcgen)"
   fi
   W=$RD/$CHF.stopwork.$$
   mkdir -p "$W" || { say "   cannot create $W"; return 1; }
@@ -2324,13 +2340,27 @@ stop_chain() {      # stop_chain: end the runner of run $RUNID for ESX host $CH 
   fi
   IDX=$(grep '^pos=' "$ST" 2>/dev/null | cut -d= -f2- | cut -d/ -f1); TOTAL=$(say "$SEQS" | grep -c .)
   log "STOP (sh tcrun stop). state was $SC_S, case ${CNAME:-none}, step ${STEP:-none}"
-  CC_SAY=1; CC_BY="sh tcrun stop"; CC_ONLY=
+  SC_ML=
+  [ -s "$RD/$CHF.work/monleft" ] && [ ! -s "$RD/$CHF.work/times" ] && SC_ML=1
+  CC_SAY=1; CC_BY="sh tcrun stop"; CC_ONLY=; CC_KEEPMON=
   close_case
   if [ "$CC_N" -gt 0 ]; then
     say "   the crontab lines of $CC_N case(s) were removed: their jobs that have not started will not start. Jobs that run now are not touched."
-  elif [ "$CC_BAD" = 0 ]; then
+  elif [ "$CC_BAD" = 0 ] && [ -z "$SC_ML" ]; then
     say "   no crontab lines of this run were on the hosts"
   fi
+  # monitoring of cases with "no stop" that the next run of this ESX host left running (its lines are removed already)
+  for SC_Q in $(sort -u "$RD/$CHF.work/monleft" 2>/dev/null); do
+    case "$SC_Q" in ""|*[!0-9]*) continue ;; esac
+    SEQ=$SC_Q
+    names_ok || continue
+    ctx "$SEQ"
+    log "STOP: the monitoring of case $CNAME that was left running (no stop in tcgen) is stopped now"
+    csay "   monitoring of case $CNAME (no stop in tcgen) was left running by the next run: stopped now"
+    CM_ONLY=
+    mon_stop_now
+  done
+  rm -f "$RD/$CHF.work/monleft"
   CC_SAY=
   # job start times of this run and ESX host that have not come yet
   SC_N=$(now)
@@ -2538,7 +2568,11 @@ check_body() {
           fi
           if has MS || has EMS; then
             CB_MS=$(clines MSTOP | head -n 1 | cut -d' ' -f2-)
-            ck_ok "monitoring: starts $LEAD min before the job start. Stop: ${CB_MS:-not registered (the case has no monitoring stop time: the monitoring goes on until the next run of this ESX host or sh $D/tcrun stop $CHF)}"
+            if has NOSTOP; then
+              ck_ok "monitoring: starts $LEAD min before the job start. Stop: none (no stop in tcgen: the monitoring goes on until its VMs are shut down or sh $D/tcrun stop $CHF. The next run does not stop it)"
+            else
+              ck_ok "monitoring: starts $LEAD min before the job start. Stop: ${CB_MS:-not registered (the case has no monitoring stop time: the monitoring goes on until the next run of this ESX host or sh $D/tcrun stop $CHF)}"
+            fi
           fi
           CB_M=$((CB_AT / 60 * 60))
           for CB_D in "$MD"/[0-9]*; do
