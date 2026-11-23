@@ -35,30 +35,48 @@ def default_item(metric):
     """지표를 처음 넣을 때의 값과 그래프 형식."""
     if metric == SUMMARY:
         return {'metric': SUMMARY, 'value': 'mean', 'chart': 'table', 'vms': '', 'items': [TAT, PHASE], 'stats': ['mean', 'min', 'max'],
-                'orient': 'case_rows', 'diff': False, 'phase_split': False}
+                'item_stats': {}, 'orient': 'case_rows', 'baseline': '', 'phase_split': False}
     if metric == PHASE:
         return {'metric': metric, 'value': 'mean', 'chart': 'stack', 'vms': ''}
     return {'metric': metric, 'value': 'mean', 'chart': 'bar', 'vms': ''}
 
 
+def chart_choices(metric):
+    """지표마다 고를 수 있는 그래프 형식(CHARTS 의 키)."""
+    if metric == SUMMARY:
+        return ['table']
+    if metric == PHASE:
+        return ['stack', 'table']
+    if metric == TAT:
+        return ['bar', 'table']
+    if metric == CONC:
+        return ['bar']
+    return ['bar', 'line', 'table']
+
+
 def normalize(item):
-    """값과 그래프 형식의 짝을 맞춘다: phase 는 누적 막대, 꺾은선은 시계열, 시계열은 꺾은선. 잡 결과 항목은 시계열이 없다."""
+    """값과 그래프 형식의 짝을 맞춘다. phase 는 누적 막대 또는 표, TAT 는 막대 또는 표, 꺾은선은 시계열, 표는 평균 · 최소 · 최대.
+    요약 표는 항목마다 통계(item_stats)를 따로 갖는다. 정하지 않은 항목은 stats 를 쓴다."""
     it = dict(default_item(item.get('metric', '')), **item)
     if it['metric'] == SUMMARY:
         it['chart'], it['value'] = 'table', 'mean'
         it['stats'] = [x for x in STATS if x in (it.get('stats') or [])] or ['mean']
         it['orient'] = it['orient'] if it.get('orient') in ('case_rows', 'item_rows') else 'case_rows'
         it['items'] = [x for x in dict.fromkeys(it.get('items') or []) if x and x not in (SUMMARY, CONC)]
+        old = it.get('item_stats') or {}
+        it['item_stats'] = {k: [x for x in STATS if x in (old.get(k) or [])] or list(it['stats']) for k in it['items']}
+        it['baseline'] = str(it.get('baseline') or '')
+        it.pop('diff', None)
         return it
-    if it['metric'] == PHASE:
-        it['chart'], it['value'] = 'stack', 'mean'
-    elif it['metric'] in (TAT, CONC):
-        it['chart'], it['value'] = 'bar', 'mean'
-    else:
-        if it['chart'] == 'stack':
-            it['chart'] = 'bar'
-        if it['chart'] == 'line' or it['value'] == 'series':
-            it['chart'], it['value'] = 'line', 'series'
+    ok = chart_choices(it['metric'])
+    if it['chart'] not in ok:
+        it['chart'] = ok[0]
+    if it['chart'] == 'line' or (it['value'] == 'series' and 'line' in ok):
+        it['chart'], it['value'] = 'line', 'series'
+    elif it['chart'] in ('table', 'stack') or it['metric'] in (TAT, CONC):
+        it['value'] = 'mean'
+    elif it['value'] == 'series':
+        it['value'] = 'mean'
     return it
 
 
@@ -208,7 +226,8 @@ def _tail(name):
 
 
 def summary_values(it, sel, st):
-    """요약 표의 값: {(케이스 표시 이름, VM): {(항목, 통계): 값}}. 항목은 TAT(TAT 로그), phase · Load · Compute(phase 로그), 지표(잡 실행 구간 통계)."""
+    """요약 표의 값: ({(케이스 표시 이름, VM): {(항목, 통계): 값}}, [(항목, 통계)]). 항목마다 고른 통계(item_stats)만.
+    항목: TAT(TAT 로그), phase 합계 · Load · Compute(phase 로그), 지표(잡 실행 구간 통계)."""
     toks = vm_tokens(it.get('vms'))
     out, cols = {}, []
 
@@ -219,6 +238,7 @@ def summary_values(it, sel, st):
         if (item, stat) not in cols:
             cols.append((item, stat))
     for item in it['items']:
+        stats = it['item_stats'].get(item) or it['stats']
         for c in sel:
             cc = c['case']
             if item == TAT:
@@ -226,7 +246,7 @@ def summary_values(it, sel, st):
                     if toks and not any(vm_match(h, toks) for h in x['hosts']):
                         continue
                     vm = ', '.join(x['hosts']) or x['label']
-                    for s_ in it['stats']:
+                    for s_ in stats:
                         put(c['name'], vm, 'TAT (s)', s_, {'mean': x['tat'], 'min': x['min'], 'max': x['max']}[s_])
             elif item == PHASE:
                 ph = cc.get('phase')
@@ -240,7 +260,7 @@ def summary_values(it, sel, st):
                     comps = [j['total'] - j['load'] for j in pj if j.get('load') is not None]
                     parts += [('Load (s)', loads, ph['load']), ('Compute (s)', comps, ph['total'] - ph['load'])]
                 for name, vals, mean in parts:
-                    for s_ in it['stats']:
+                    for s_ in stats:
                         v = mean if s_ == 'mean' else (min(vals) if s_ == 'min' else max(vals)) if vals else None
                         put(c['name'], vm, name, s_, v)
             else:
@@ -250,60 +270,52 @@ def summary_values(it, sel, st):
                 for _, r in x.iterrows():
                     if toks and not vm_match(r['entity'], toks):
                         continue
-                    for s_ in it['stats']:
+                    for s_ in stats:
                         put(c['name'], str(r['entity']), item, s_, r[s_])
     return out, cols
 
 
-def summary_table(doc, it, sel, st, units, table, D):
-    """비교 리포트의 요약 표. 행 · 열 방향, 통계, 기준 대비 차이 열을 설정대로."""
+def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=None):
+    """요약 표. 행 · 열 방향과 항목마다의 통계는 설정대로. base = {'name', 'value'} 기준선이면 TAT 에 Degradation (%) 를 붙인다."""
     it = normalize(it)
     vals, cols = summary_values(it, sel, st)
-    D._sub(doc, '요약 표', 2)
+    D._sub(doc, title, 2)
     if not vals:
-        D._notes(doc, ['고른 케이스에 요약 표 항목의 값이 없음'])
+        D._notes(doc, ['고른 케이스에 이 항목의 값이 없음'])
         return
     keys = [k for c in sel for k in sorted([k for k in vals if k[0] == c['name']], key=lambda k: _tail(k[1]))]
-    base = sel[0]['name']
-
-    def diff(key, item):
-        if key[0] == base:
-            return '기준'
-        b = next((vals[k].get((item, 'mean')) for k in vals if k[0] == base and _tail(k[1]) == _tail(key[1])), None)
-        v = vals[key].get((item, 'mean'))
-        return f'{(v - b) / b * 100:+.2f}' if v is not None and b else ''
-    items = list(dict.fromkeys(c[0] for c in cols))
+    bv = None
+    try:
+        bv = float(base['value']) if base and float(base.get('value') or 0) > 0 else None
+    except (TypeError, ValueError):
+        bv = None
+    if bv and ('TAT (s)', 'mean') in cols:                  # 기준선 대비 Degradation: TAT 평균 열 뒤
+        k_ = cols.index(('TAT (s)', 'mean'))
+        last = max(n for n, c_ in enumerate(cols) if c_[0] == 'TAT (s)')
+        cols.insert(last + 1, ('TAT (s)', 'deg'))
+        for row in vals.values():
+            if ('TAT (s)', 'mean') in row:
+                row[('TAT (s)', 'deg')] = (row[('TAT (s)', 'mean')] - bv) / bv * 100
+        del k_
     secs = {'TAT (s)', 'phase 합계 (s)', 'Load (s)', 'Compute (s)'}
-    num = lambda i, v: f'{v:,.2f}' if i in secs else analyze.fmt(v)
+    stat_name = dict(STATS, deg='Degradation (%)')
+
+    def num(i, s_, v):
+        return f'{v:+.2f}' if s_ == 'deg' else (f'{v:,.2f}' if i in secs else analyze.fmt(v))
     unit_of = lambda i: units.get(i) or ''
     label = lambda i: i if (i.endswith(')') or not unit_of(i)) else f'{i} ({unit_of(i)})'
     if it['orient'] == 'case_rows':
-        head = ['케이스', 'VM']
-        cells = []
-        for i in items:
-            for s_ in it['stats']:
-                if (i, s_) in cols:
-                    head.append(f'{label(i)} {STATS[s_]}')
-                    cells.append((i, s_))
-            if it.get('diff') and (i, 'mean') in cols:
-                head.append(f'{label(i)} 평균 차이 (%)')
-                cells.append((i, 'diff'))
-        rows = [[k[0], k[1]] + [(diff(k, i) if s_ == 'diff' else (num(i, vals[k][(i, s_)]) if (i, s_) in vals[k] else '')) for i, s_ in cells]
-                for k in keys]
+        head = ['케이스', 'VM'] + [f'{label(i)} {stat_name[s_]}' for i, s_ in cols]
+        rows = [[k[0], k[1]] + [num(i, s_, vals[k][(i, s_)]) if (i, s_) in vals[k] else '' for i, s_ in cols] for k in keys]
     else:
         head = ['항목', '통계'] + [f'{k[0]} · {k[1]}' if k[1] else k[0] for k in keys]
-        rows = []
-        for i in items:
-            for s_ in it['stats'] + (['diff'] if it.get('diff') else []):
-                if s_ != 'diff' and (i, s_) not in cols or s_ == 'diff' and (i, 'mean') not in cols:
-                    continue
-                rows.append([label(i), '평균 차이 (%)' if s_ == 'diff' else STATS[s_]]
-                            + [(diff(k, i) if s_ == 'diff' else (num(i, vals[k][(i, s_)]) if (i, s_) in vals[k] else '')) for k in keys])
-    table('요약 표', head, rows)
-    D._notes(doc, ['TAT: TAT 로그 기준, VM 마다 TAT 측정 잡의 elapsed 평균 · 최소 · 최대',
-                   'phase: phase 로그 기준, 잡별 단계 합계의 평균 · 최소 · 최대' + (' · Load = init 단계 끝까지 누적, Compute = 합계 − Load' if it.get('phase_split') else ''),
-                   '지표: 잡 실행 구간의 VM 별 평균 · 최소 · 최대',
-                   (f'평균 차이: 첫 케이스({base})의 같은 VM(이름 끝 글자와 번호가 같은 VM) 평균 대비 %, 첫 케이스는 기준' if it.get('diff') else ''),
+        rows = [[label(i), stat_name[s_]] + [num(i, s_, vals[k][(i, s_)]) if (i, s_) in vals[k] else '' for k in keys] for i, s_ in cols]
+    table(title, head, rows)
+    D._notes(doc, [('TAT: TAT 로그 기준, VM 마다 TAT 측정 잡의 elapsed (최소 · 최대는 세트 안의 잡)' if any(c_[0] == 'TAT (s)' for c_ in cols) else ''),
+                   ('phase: phase 로그 기준, 잡별 단계 합계' + (' · Load = init 단계 끝까지 누적, Compute = 합계 − Load' if it.get('phase_split') else '')
+                    if any(c_[0] == 'phase 합계 (s)' for c_ in cols) else ''),
+                   ('지표: 잡 실행 구간의 VM 별 통계' if any(c_[0] not in secs for c_ in cols) else ''),
+                   (f'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 기준선 {base.get("name") or ""} {bv:,.2f} s' if bv and ('TAT (s)', 'deg') in cols else ''),
                    (f'포함할 VM: {it["vms"]}' if vm_tokens(it.get('vms')) else '')])
 
 
@@ -369,7 +381,11 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
         who = f'포함할 VM: {it["vms"]}' if toks else '포함할 VM: 전부'
         png = os.path.join(chart_dir, f'{k:02d}.png')
         if m == SUMMARY:
-            summary_table(doc, it, sel, st, units, table, D)
+            summary_table(doc, it, sel, st, units, table, D, '요약 표', it.get('baseline_obj'))
+            continue
+        if it['chart'] == 'table':                # 지표 하나를 표로: 평균 · 최소 · 최대, TAT 면 리포트 기준선 대비 Degradation
+            summary_table(doc, {'metric': SUMMARY, 'items': [m], 'stats': ['mean', 'min', 'max'], 'vms': it.get('vms', ''),
+                                'phase_split': m == PHASE}, sel, st, units, table, D, f'{m} · 표', base if bval else None)
             continue
         if m == TAT:
             groups, rows = [], []

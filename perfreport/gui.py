@@ -1115,7 +1115,8 @@ def build(root):
             n += bool(it.get('on', True))
             mtree.insert('', 'end', iid=str(i), tags=('' if it.get('on', True) else 'off',),
                          values=('☑' if it.get('on', True) else '☐', n if it.get('on', True) else '', it['metric'],
-                                 (f'항목 {len(it.get("items") or [])}개 · ' + '·'.join(CMP.STATS[x] for x in it.get('stats') or [])) if it['metric'] == CMP.SUMMARY else
+                                 (f'항목 {len(it.get("items") or [])}개' + (f' · 기준선 {it["baseline"]}' if it.get('baseline') else '')) if it['metric'] == CMP.SUMMARY else
+                                 '평균 · 최소 · 최대' if it.get('chart') == 'table' else
                                  CMP.VALUES[it['value']] if it['metric'] not in CMP.JOB_ITEMS else ('잡 평균' if it['metric'] == CMP.TAT else '단계 self 시간' if it['metric'] == CMP.PHASE else '세트 평균'),
                                  CMP.CHARTS[it['chart']], it.get('vms', '')))
         if select is not None and mtree.exists(str(select)):
@@ -1157,7 +1158,7 @@ def build(root):
             it['chart'] = 'line' if it['value'] == 'series' else ('bar' if it['chart'] == 'line' else it['chart'])
         elif key == 'chart' and val in CHART_NAMES:
             it['chart'] = CHART_NAMES[val]
-            it['value'] = 'series' if it['chart'] == 'line' else ('mean' if it['value'] == 'series' else it['value'])
+            it['value'] = 'series' if it['chart'] == 'line' else 'mean' if it['chart'] == 'table' or it['value'] == 'series' else it['value']
         elif key == 'vms':
             it['vms'] = val.strip()
         state['cmp_metrics'][int(iid)] = dict(CMP.normalize(it), on=it.get('on', True))
@@ -1185,70 +1186,85 @@ def build(root):
             summary_dialog(int(iid))
             return
         job_item = it['metric'] in CMP.JOB_ITEMS
-        if key == 'value' and not job_item:
+        if key == 'value' and not job_item and it['chart'] not in ('table', 'stack'):
             state['edit'] = edit_cell(mtree, iid, col, list(CMP.VALUES.values()), cmp_metric_done)
-        elif key == 'chart' and not job_item:
-            state['edit'] = edit_cell(mtree, iid, col, [CMP.CHARTS['bar'], CMP.CHARTS['line']], cmp_metric_done)
+        elif key == 'chart' and len(CMP.chart_choices(it['metric'])) > 1:
+            state['edit'] = edit_cell(mtree, iid, col, [CMP.CHARTS[k] for k in CMP.chart_choices(it['metric'])], cmp_metric_done)
         elif key == 'vms' and it['metric'] != CMP.PHASE:
             state['edit'] = edit_cell(mtree, iid, col, None, cmp_metric_done)
 
     def summary_dialog(idx, auto_ok=False):
-        """요약 표 설정 창: 넣을 항목(TAT, phase, 지표), 통계, 행 · 열 방향, Load · Compute, 기준 대비 차이, 포함할 VM."""
+        """요약 표 설정 창: 넣을 항목과 항목마다의 통계(평균 · 최소 · 최대), 행 · 열 방향, Load · Compute, 기준선(TAT Degradation), 포함할 VM."""
         it = CMP.normalize(state['cmp_metrics'][idx])
         win = tk.Toplevel(root)
         win.title('요약 표 설정')
-        win.geometry('760x620')
+        win.geometry('820x680')
         win.transient(root)
         win.configure(bg=C['card'])
         f = ttk.Frame(win, padding=12)
         f.pack(fill='both', expand=True)
-        ttk.Label(f, text='넣을 항목', style='Head.TLabel').pack(anchor='w')
-        ttk.Label(f, text='TAT 는 TAT 로그, phase 는 phase 로그, 그 밖은 지표(잡 실행 구간 통계). 지표 목록은 [지표 목록 읽기] 를 누르면 나온다',
+        ttk.Label(f, text='넣을 항목과 항목마다의 통계', style='Head.TLabel').pack(anchor='w')
+        ttk.Label(f, text='TAT 는 TAT 로그, phase 는 phase 로그, 그 밖은 지표(잡 실행 구간 통계). 지표 목록은 탭 4 의 [지표 목록 읽기] 를 누르면 나온다',
                   style='Hint.TLabel').pack(anchor='w')
         names = [CMP.TAT, CMP.PHASE] + [m for m in dict.fromkeys(state['metric_names'] + [x['metric'] for x in state['cmp_metrics']])
                                         if m not in (CMP.SUMMARY, CMP.TAT, CMP.PHASE, CMP.CONC)]
         names += [m for m in it['items'] if m not in names]
-        lf = ttk.Frame(f)
-        lf.pack(fill='both', expand=True, pady=(4, 8))
-        lst = tk.Listbox(lf, selectmode='multiple', exportselection=False, height=12, font=(FONT, 10))
-        sb = ttk.Scrollbar(lf, orient='vertical', command=lst.yview)
-        lst.configure(yscrollcommand=sb.set)
-        lst.pack(side='left', fill='both', expand=True)
+        box = ttk.Frame(f)
+        box.pack(fill='both', expand=True, pady=(6, 8))
+        cv = tk.Canvas(box, bg='#ffffff', highlightthickness=1, highlightbackground=C['line'])
+        sb = ttk.Scrollbar(box, orient='vertical', command=cv.yview)
+        inner = tk.Frame(cv, bg='#ffffff')
+        inner.bind('<Configure>', lambda _e: cv.configure(scrollregion=cv.bbox('all')))
+        cv.create_window((0, 0), window=inner, anchor='nw')
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side='left', fill='both', expand=True)
         sb.pack(side='right', fill='y')
-        for k, n_ in enumerate(names):
-            lst.insert('end', n_)
-            if n_ in it['items']:
-                lst.selection_set(k)
+        for col_, t_ in enumerate(['넣기', '항목', '평균', '최소', '최대']):
+            tk.Label(inner, text=t_, bg=C['head'], font=(FONT, 10, 'bold'), anchor='w', padx=6, pady=3).grid(row=0, column=col_, sticky='we')
+        rowv = {}
+        for r_, n_ in enumerate(names, 1):
+            on = tk.BooleanVar(value=n_ in it['items'])
+            st_ = it['item_stats'].get(n_) or ['mean', 'min', 'max']
+            sv = {k: tk.BooleanVar(value=k in st_) for k in CMP.STATS}
+            ttk.Checkbutton(inner, variable=on).grid(row=r_, column=0, padx=6)
+            tk.Label(inner, text=n_, bg='#ffffff', anchor='w', padx=6).grid(row=r_, column=1, sticky='w')
+            for c_, k in enumerate(CMP.STATS, 2):
+                ttk.Checkbutton(inner, variable=sv[k]).grid(row=r_, column=c_, padx=8)
+            rowv[n_] = (on, sv)
+        inner.columnconfigure(1, minsize=380)
         o = ttk.Frame(f)
         o.pack(fill='x')
-        sv = {k: tk.BooleanVar(value=k in it['stats']) for k in CMP.STATS}
-        ttk.Label(o, text='통계').grid(row=0, column=0, sticky='w', pady=3)
-        so = ttk.Frame(o)
-        so.grid(row=0, column=1, sticky='w')
-        for k, t_ in CMP.STATS.items():
-            ttk.Checkbutton(so, text=t_, variable=sv[k]).pack(side='left', padx=(0, 10))
         orient = tk.StringVar(value=it['orient'])
-        ttk.Label(o, text='행 · 열').grid(row=1, column=0, sticky='w', pady=3)
+        ttk.Label(o, text='행 · 열').grid(row=0, column=0, sticky='w', pady=3)
         oo = ttk.Frame(o)
-        oo.grid(row=1, column=1, sticky='w')
+        oo.grid(row=0, column=1, sticky='w')
         ttk.Radiobutton(oo, text='행 = 케이스 · VM, 열 = 항목 · 통계', variable=orient, value='case_rows').pack(side='left', padx=(0, 14))
         ttk.Radiobutton(oo, text='행 = 항목 · 통계, 열 = 케이스 · VM (항목이 많을 때)', variable=orient, value='item_rows').pack(side='left')
         split = tk.BooleanVar(value=bool(it.get('phase_split')))
-        dif = tk.BooleanVar(value=bool(it.get('diff')))
+        ttk.Checkbutton(o, text='phase 를 Load 와 Compute 로 나눠서도 넣기', variable=split).grid(row=1, column=1, sticky='w', pady=3)
+        ttk.Label(o, text='기준선').grid(row=2, column=0, sticky='w', pady=3)
+        bf = ttk.Frame(o)
+        bf.grid(row=2, column=1, sticky='w')
+        b0 = base_by_name(it.get('baseline', ''))
+        bvar = tk.StringVar(value=base_label(b0) if b0 else NO_BASE)
+        ttk.Combobox(bf, textvariable=bvar, values=base_choices(), state='readonly', width=30).pack(side='left')
+        ttk.Label(o, text='탭 2 에 등록한 기준선. 고르면 TAT 에 기준선 대비 Degradation (%) 를 넣는다. (기준선 없음) 이면 넣지 않는다',
+                  style='Hint.TLabel').grid(row=3, column=1, sticky='w')
         vmv = tk.StringVar(value=it.get('vms', ''))
-        ttk.Checkbutton(o, text='phase 를 Load 와 Compute 로 나눠서도 넣기', variable=split).grid(row=2, column=1, sticky='w', pady=3)
-        ttk.Checkbutton(o, text='첫 케이스 대비 평균 차이 (%) 넣기', variable=dif).grid(row=3, column=1, sticky='w', pady=3)
         ttk.Label(o, text='포함할 VM').grid(row=4, column=0, sticky='w', pady=3)
         ttk.Entry(o, textvariable=vmv, width=30).grid(row=4, column=1, sticky='w')
 
         def ok():
-            items = [names[k] for k in lst.curselection()]
-            stats = [k for k in CMP.STATS if sv[k].get()]
-            if not items or not stats:
-                messagebox.showwarning('요약 표 설정', '항목과 통계를 하나 이상 고르십시오.', parent=win)
+            items = [n_ for n_ in names if rowv[n_][0].get()]
+            ist = {n_: [k for k in CMP.STATS if rowv[n_][1][k].get()] for n_ in items}
+            empty = [n_ for n_ in items if not ist[n_]]
+            if not items or empty:
+                messagebox.showwarning('요약 표 설정', '항목을 하나 이상 고르고, 고른 항목마다 통계를 하나 이상 고르십시오.'
+                                       + (f'\n통계가 없는 항목: {", ".join(empty)}' if empty else ''), parent=win)
                 return
-            state['cmp_metrics'][idx] = dict(CMP.normalize(dict(it, items=items, stats=stats, orient=orient.get(), phase_split=split.get(),
-                                                                diff=dif.get(), vms=vmv.get().strip())), on=state['cmp_metrics'][idx].get('on', True))
+            state['cmp_metrics'][idx] = dict(CMP.normalize(dict(it, items=items, item_stats=ist, orient=orient.get(), phase_split=split.get(),
+                                                                baseline=name_of_choice(bvar.get()), vms=vmv.get().strip())),
+                                             on=state['cmp_metrics'][idx].get('on', True))
             cmp_save_preset()
             cmp_refresh_metrics(idx)
             win.destroy()
@@ -1256,7 +1272,7 @@ def build(root):
         b.pack(fill='x', pady=(10, 0))
         ttk.Button(b, text='확인', style='Blue.TButton', command=ok).pack(side='right')
         ttk.Button(b, text='취소', command=win.destroy).pack(side='right', padx=6)
-        return {'win': win, 'list': lst, 'stats': sv, 'orient': orient, 'split': split, 'diff': dif, 'vms': vmv, 'ok': ok, 'names': names}
+        return {'win': win, 'rows': rowv, 'orient': orient, 'split': split, 'base': bvar, 'vms': vmv, 'ok': ok, 'names': names}
 
     def cmp_load_names():
         if not os.path.isfile(v['cases'].get()) or not os.path.isdir(v['data'].get()):
@@ -1268,11 +1284,19 @@ def build(root):
         threading.Thread(target=list_worker, args=(v['cases'].get(), v['data'].get(), None, to_gb.get(), to_gbps.get(), 'cmp_metrics'),
                          daemon=True).start()
 
+    def summary_spec(it):
+        """넣을 지표 1개 → spec. 요약 표의 기준선 이름은 지금 기준선 프로파일의 값으로 바꿔 넣는다(baseline_obj)."""
+        x = {k: v_ for k, v_ in it.items() if k != 'on'}
+        if x.get('metric') == CMP.SUMMARY and x.get('baseline'):
+            b = base_by_name(x['baseline'])
+            x['baseline_obj'] = {'name': b['name'], 'value': str(b.get('tat', '')).replace(',', '') or 0} if b else None
+        return x
+
     def cmp_spec():
         b = base_by_name(name_of_choice(cmp_base.get()))
         return {'title': cmp_title.get().strip(),
                 'cases': [{'id': r['id'], 'name': r['name'], 'palette': r['palette'], 'display': ref_text(r['id'])} for r in cmp_selected()],
-                'metrics': [{k: v_ for k, v_ in it.items() if k != 'on'} for it in state['cmp_metrics'] if it.get('on', True)],
+                'metrics': [summary_spec(it) for it in state['cmp_metrics'] if it.get('on', True)],
                 'baseline': ({'name': b['name'], 'kind': b.get('kind', ''), 'cond': b.get('cond', ''), 'note': b.get('note', ''),
                               'value': str(b.get('tat', '')).replace(',', '') or 0} if b else None),
                 'phase_bg': cmp_phase.get(), 'phase_case': cmp_pcase.get(), 'word': cmp_word.get(), 'html': cmp_html.get()}
@@ -1432,6 +1456,11 @@ def build(root):
             spec = cmp_spec()
             if not state['cases']:
                 miss.append('[탭 4 비교 리포트] 케이스 정보 파일을 먼저 불러오십시오.')
+            for x in spec['metrics']:
+                if x.get('metric') == CMP.SUMMARY and x.get('baseline') and not x.get('baseline_obj'):
+                    miss.append(f'[탭 4 비교 리포트] 요약 표의 기준선 "{x["baseline"]}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 요약 표 설정에서 다시 고르십시오.')
+                elif x.get('baseline_obj') and not float(x['baseline_obj']['value'] or 0):
+                    miss.append(f'[탭 2 기준선] 기준선 {x["baseline"]} 의 TAT 가 비어 있습니다. (요약 표에서 사용)')
             miss += ['[탭 4 비교 리포트] ' + m for m in CMP.validate(spec, ([c_['id'] for c_ in state['cases']] + [p_['key'] for p_ in state['priors']])
                                                                     if state['cases'] else None)]
             if not spec['title']:
