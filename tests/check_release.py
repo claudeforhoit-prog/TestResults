@@ -261,7 +261,7 @@ def main():
         code = ("import json,sys\n"
                 "from perfreport.build import run_csv\n"
                 "spec={'title':'cmp check','cases':[{'id':'CASE-A','name':'tA','palette':'파랑 계열'},{'id':'CASE-B','name':'tB','palette':'주황·빨강 계열'}],"
-                "'metrics':[{'metric':'요약 표','items':['TAT','phase 소요 시간','CPU|Usage (%)'],'item_stats':{'TAT':['mean','min','max'],'phase 소요 시간':['mean'],'CPU|Usage (%)':['max']},'vms':'vm01','baseline':'BM-A','baseline_obj':{'name':'BM-A','value':13800},'phase_split':True},{'metric':'TAT'},{'metric':'phase 소요 시간'},{'metric':'Memory|Usage (%)','chart':'table'},{'metric':'CPU|Usage (%)','value':'mean_max','chart':'bar','vms':'vm01,vm02'},"
+                "'metrics':[{'metric':'요약 표','items':['TAT','phase 소요 시간','CPU|Usage (%)'],'item_stats':{'TAT':['mean','min','max','jobs'],'phase 소요 시간':['mean'],'CPU|Usage (%)':['max']},'vms':'vm01','baseline':'BM-A','baseline_obj':{'name':'BM-A','value':13800},'phase_split':True},{'metric':'TAT'},{'metric':'phase 소요 시간'},{'metric':'Memory|Usage (%)','chart':'table'},{'metric':'CPU|Usage (%)','value':'mean_max','chart':'bar','vms':'vm01,vm02'},"
                 "{'metric':'CPU|Usage (%)','value':'series','chart':'line','vms':'vm01'}],"
                 "'baseline':{'name':'BM-A','kind':'BM','value':13800},'phase_bg':True,'phase_case':'CASE-A','word':True,'html':True}\n"
                 "if __name__=='__main__':\n"
@@ -280,7 +280,8 @@ def main():
             hd = [c.text for c in st_.rows[0].cells] if st_ else []
             check('비교 리포트: 요약 표 (항목마다 통계, Load · Compute, 기준선 대비 Degradation)',
                   st_ is not None and len(st_.rows) == 3
-                  and hd == ['케이스', 'VM', 'TAT (s) 평균', 'TAT (s) 최소', 'TAT (s) 최대', 'TAT (s) Degradation (%)', 'phase 합계 (s) 평균',
+                  and hd == ['케이스', 'VM', 'TAT (s) 평균', 'TAT (s) 최소', 'TAT (s) 최대', 'TAT (s) Degradation (%)', 'TAT (s) 잡 1', 'TAT (s) 잡 2',
+                             'TAT (s) 잡 3', 'TAT (s) 잡 4', 'phase 합계 (s) 평균',
                              'Load (s) 평균', 'Compute (s) 평균', 'CPU > Usage (%) 최대']
                   and st_.rows[1].cells[5].text == '+4.00' and st_.rows[2].cells[5].text == '-4.46', str(hd))
             mt = next((t for t in d4.tables if [c.text for c in t.rows[0].cells][:3] == ['케이스', 'VM', 'Memory > Usage (%) 평균']), None)

@@ -21,6 +21,8 @@ TAT, PHASE, CONC = 'TAT', 'phase 소요 시간', '동시 실행 잡 elapsed'
 SUMMARY = '요약 표'
 JOB_ITEMS = (TAT, PHASE, CONC)
 STATS = {'mean': '평균', 'min': '최소', 'max': '최대'}
+JOB_STAT = 'jobs'                    # 요약 표: 잡별 값(TAT 는 잡마다의 elapsed, phase 는 잡마다의 단계 합계)
+JOB_STAT_ITEMS = (TAT, PHASE)
 VALUES = {'mean': '평균', 'max': '최대', 'mean_max': '평균과 최대', 'series': '시계열'}
 CHARTS = {'bar': '막대', 'stack': '누적 막대', 'line': '꺾은선', 'table': '표'}
 plt, mticker = RC.plt, RC.matplotlib.ticker
@@ -64,7 +66,8 @@ def normalize(item):
         it['orient'] = it['orient'] if it.get('orient') in ('case_rows', 'item_rows') else 'case_rows'
         it['items'] = [x for x in dict.fromkeys(it.get('items') or []) if x and x not in (SUMMARY, CONC)]
         old = it.get('item_stats') or {}
-        it['item_stats'] = {k: [x for x in STATS if x in (old.get(k) or [])] or list(it['stats']) for k in it['items']}
+        it['item_stats'] = {k: ([x for x in list(STATS) + [JOB_STAT] if x in (old.get(k) or []) and (x != JOB_STAT or k in JOB_STAT_ITEMS)]
+                                or list(it['stats'])) for k in it['items']}
         it['baseline'] = str(it.get('baseline') or '')
         it.pop('diff', None)
         return it
@@ -247,7 +250,11 @@ def summary_values(it, sel, st):
                         continue
                     vm = ', '.join(x['hosts']) or x['label']
                     for s_ in stats:
-                        put(c['name'], vm, 'TAT (s)', s_, {'mean': x['tat'], 'min': x['min'], 'max': x['max']}[s_])
+                        if s_ == JOB_STAT:          # 잡별 elapsed: 잡 이름(job_info) 순서로 잡 1, 잡 2, ...
+                            for n, jb in enumerate(sorted(x['jobs'], key=lambda r: str(r[0])), 1):
+                                put(c['name'], vm, 'TAT (s)', f'job{n}', jb[4])
+                        else:
+                            put(c['name'], vm, 'TAT (s)', s_, {'mean': x['tat'], 'min': x['min'], 'max': x['max']}[s_])
             elif item == PHASE:
                 ph = cc.get('phase')
                 if not ph:
@@ -261,6 +268,10 @@ def summary_values(it, sel, st):
                     parts += [('Load (s)', loads, ph['load']), ('Compute (s)', comps, ph['total'] - ph['load'])]
                 for name, vals, mean in parts:
                     for s_ in stats:
+                        if s_ == JOB_STAT:
+                            for n, v in enumerate(vals, 1):
+                                put(c['name'], vm, name, f'job{n}', v)
+                            continue
                         v = mean if s_ == 'mean' else (min(vals) if s_ == 'min' else max(vals)) if vals else None
                         put(c['name'], vm, name, s_, v)
             else:
@@ -271,7 +282,8 @@ def summary_values(it, sel, st):
                     if toks and not vm_match(r['entity'], toks):
                         continue
                     for s_ in stats:
-                        put(c['name'], str(r['entity']), item, s_, r[s_])
+                        if s_ in STATS:
+                            put(c['name'], str(r['entity']), item, s_, r[s_])
     return out, cols
 
 
@@ -289,9 +301,13 @@ def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=No
         bv = float(base['value']) if base and float(base.get('value') or 0) > 0 else None
     except (TypeError, ValueError):
         bv = None
+    # 같은 항목의 열은 한데 모은다(케이스마다 잡 수가 달라 잡 열이 뒤에 붙는 경우)
+    order = list(dict.fromkeys(c_[0] for c_ in cols))
+    rank = {k: n for n, k in enumerate(list(STATS))}
+    cols = sorted(cols, key=lambda c_: (order.index(c_[0]), rank.get(c_[1], 10), int(c_[1][3:]) if c_[1].startswith('job') else 0))
     if bv and ('TAT (s)', 'mean') in cols:                  # 기준선 대비 Degradation: TAT 평균 열 뒤
         k_ = cols.index(('TAT (s)', 'mean'))
-        last = max(n for n, c_ in enumerate(cols) if c_[0] == 'TAT (s)')
+        last = max(n for n, c_ in enumerate(cols) if c_[0] == 'TAT (s)' and not c_[1].startswith('job'))
         cols.insert(last + 1, ('TAT (s)', 'deg'))
         for row in vals.values():
             if ('TAT (s)', 'mean') in row:
@@ -299,6 +315,9 @@ def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=No
         del k_
     secs = {'TAT (s)', 'phase 합계 (s)', 'Load (s)', 'Compute (s)'}
     stat_name = dict(STATS, deg='Degradation (%)')
+    for _, s_ in cols:
+        if s_.startswith('job'):
+            stat_name[s_] = f'잡 {s_[3:]}'
 
     def num(i, s_, v):
         return f'{v:+.2f}' if s_ == 'deg' else (f'{v:,.2f}' if i in secs else analyze.fmt(v))
@@ -311,7 +330,8 @@ def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=No
         head = ['항목', '통계'] + [f'{k[0]} · {k[1]}' if k[1] else k[0] for k in keys]
         rows = [[label(i), stat_name[s_]] + [num(i, s_, vals[k][(i, s_)]) if (i, s_) in vals[k] else '' for k in keys] for i, s_ in cols]
     table(title, head, rows)
-    D._notes(doc, [('TAT: TAT 로그 기준, VM 마다 TAT 측정 잡의 elapsed (최소 · 최대는 세트 안의 잡)' if any(c_[0] == 'TAT (s)' for c_ in cols) else ''),
+    D._notes(doc, [('TAT: TAT 로그 기준, VM 마다 TAT 측정 잡의 elapsed (최소 · 최대는 세트 안의 잡' + (', 잡 N = 잡 이름 순서의 N 번째 잡' if any(c_[1].startswith('job') for c_ in cols) else '') + ')'
+                    if any(c_[0] == 'TAT (s)' for c_ in cols) else ''),
                    ('phase: phase 로그 기준, 잡별 단계 합계' + (' · Load = init 단계 끝까지 누적, Compute = 합계 − Load' if it.get('phase_split') else '')
                     if any(c_[0] == 'phase 합계 (s)' for c_ in cols) else ''),
                    ('지표: 잡 실행 구간의 VM 별 통계' if any(c_[0] not in secs for c_ in cols) else ''),

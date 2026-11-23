@@ -1204,7 +1204,7 @@ def build(root):
         f = ttk.Frame(win, padding=12)
         f.pack(fill='both', expand=True)
         ttk.Label(f, text='넣을 항목과 항목마다의 통계', style='Head.TLabel').pack(anchor='w')
-        ttk.Label(f, text='TAT 는 TAT 로그, phase 는 phase 로그, 그 밖은 지표(잡 실행 구간 통계). 지표 목록은 탭 4 의 [지표 목록 읽기] 를 누르면 나온다',
+        ttk.Label(f, text='TAT 는 TAT 로그, phase 는 phase 로그, 그 밖은 지표(잡 실행 구간 통계). 잡별 값은 TAT · phase 만(잡마다 열 1개). 지표 목록은 [지표 목록 읽기]',
                   style='Hint.TLabel').pack(anchor='w')
         names = [CMP.TAT, CMP.PHASE] + [m for m in dict.fromkeys(state['metric_names'] + [x['metric'] for x in state['cmp_metrics']])
                                         if m not in (CMP.SUMMARY, CMP.TAT, CMP.PHASE, CMP.CONC)]
@@ -1219,17 +1219,19 @@ def build(root):
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side='left', fill='both', expand=True)
         sb.pack(side='right', fill='y')
-        for col_, t_ in enumerate(['넣기', '항목', '평균', '최소', '최대']):
+        for col_, t_ in enumerate(['넣기', '항목', '평균', '최소', '최대', '잡별 값']):
             tk.Label(inner, text=t_, bg=C['head'], font=(FONT, 10, 'bold'), anchor='w', padx=6, pady=3).grid(row=0, column=col_, sticky='we')
         rowv = {}
         for r_, n_ in enumerate(names, 1):
             on = tk.BooleanVar(value=n_ in it['items'])
             st_ = it['item_stats'].get(n_) or ['mean', 'min', 'max']
-            sv = {k: tk.BooleanVar(value=k in st_) for k in CMP.STATS}
+            sv = {k: tk.BooleanVar(value=k in st_) for k in list(CMP.STATS) + [CMP.JOB_STAT]}
             ttk.Checkbutton(inner, variable=on).grid(row=r_, column=0, padx=6)
             tk.Label(inner, text=n_, bg='#ffffff', anchor='w', padx=6).grid(row=r_, column=1, sticky='w')
             for c_, k in enumerate(CMP.STATS, 2):
                 ttk.Checkbutton(inner, variable=sv[k]).grid(row=r_, column=c_, padx=8)
+            if n_ in CMP.JOB_STAT_ITEMS:              # 잡별 값: TAT(잡마다의 elapsed), phase(잡마다의 단계 합계)만
+                ttk.Checkbutton(inner, variable=sv[CMP.JOB_STAT]).grid(row=r_, column=5, padx=8)
             rowv[n_] = (on, sv)
         inner.columnconfigure(1, minsize=380)
         o = ttk.Frame(f)
@@ -1256,7 +1258,8 @@ def build(root):
 
         def ok():
             items = [n_ for n_ in names if rowv[n_][0].get()]
-            ist = {n_: [k for k in CMP.STATS if rowv[n_][1][k].get()] for n_ in items}
+            ist = {n_: [k for k in list(CMP.STATS) + [CMP.JOB_STAT] if rowv[n_][1][k].get() and (k != CMP.JOB_STAT or n_ in CMP.JOB_STAT_ITEMS)]
+                   for n_ in items}
             empty = [n_ for n_ in items if not ist[n_]]
             if not items or empty:
                 messagebox.showwarning('요약 표 설정', '항목을 하나 이상 고르고, 고른 항목마다 통계를 하나 이상 고르십시오.'
