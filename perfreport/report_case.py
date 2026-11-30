@@ -560,7 +560,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
     if mains:
         doc.add_heading(f'{no}. TAT', level=1)
         no += 1
-        D._notes(doc, ['TAT 측정 잡: 케이스 잡 시작 시각 앞뒤 10분 안에 시작한 세트 (VM별 판정, TAT 로그 기록 기준)',
+        D._notes(doc, ['TAT 측정 잡: 케이스 잡 시작 시각 앞뒤 2분 안에 시작한 세트 (VM별 판정, TAT 로그 기록 기준)',
                        'TAT: 해당 세트 잡 elapsed 평균',
                        f'잡별 elapsed 표: {job_appx}'])
         for m in mains:

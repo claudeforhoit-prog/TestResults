@@ -207,7 +207,7 @@ def unit_checks(tmp):
           bool(cq) and len(cq['mains']) == 1 and cq['mains'][0]['tat'] == 901.5, str(cq and cq['mains']))
     late = [dict(j, start=j['start'] + pd.Timedelta(minutes=30), end=j['end'] + pd.Timedelta(minutes=30)) for j in quick]
     cl = jobs.classify({'id': 'L', 'start': t0, 'end': t0 + pd.Timedelta(hours=10)}, late)
-    check('잡: 케이스 시작 ±10분 밖에서 시작한 세트는 TAT 측정 잡이 아님 (시작 기준 유지)', not (cl and cl['mains']), str(cl and cl['mains']))
+    check('잡: 케이스 시작 ±2분 밖에서 시작한 세트는 TAT 측정 잡이 아님 (시작 기준 유지)', not (cl and cl['mains']), str(cl and cl['mains']))
     check('잡: TAT 측정 잡 판정', len(c['mains']) == 1 and c['mains'][0]['code'] == 'sim' and abs(c['mains'][0]['tat'] - 12000) < 1)
     check('잡: 같은 종류의 다른 실행은 동시 실행 잡에서 제외', [g['code'] for g in c['conc']] == ['load'] and c['mains'][0]['other_sets'] == 1)
 
@@ -300,7 +300,7 @@ def main():
               and ts.rows[1].cells[1].text == '13,185.00' and len(ts.rows[0].cells) == 3)
         ta = next((t for t in dB.tables if [c.text for c in t.rows[0].cells] == ['VM', '잡 종류', '잡', '시작', '종료', 'elapsed (s)', '분류']), None)
         cls = [r.cells[6].text for r in ta.rows[1:]] if ta else []
-        check('Appendix: TAT 로그 전체 기록 표 (잡 32건, 분류)', len(cls) == 32 and cls.count('TAT 측정 잡') == 8 and cls.count('동시 실행 잡') == 24, f'{len(cls)}')
+        check('Appendix: TAT 로그 전체 기록 표 (잡 28건, 분류. 실행 구간 앞뒤 2분 밖에서 시작한 세트는 제외)', len(cls) == 28 and cls.count('TAT 측정 잡') == 8 and cls.count('동시 실행 잡') == 20, f'{len(cls)} {cls.count("TAT 측정 잡")} {cls.count("동시 실행 잡")}')
         check('Appendix: 소제목에 로그 출처', {'TAT 측정 잡 (TAT 로그 기준)', 'phase 소요 시간 (phase 로그 기준)', '동시 실행 잡 (TAT 로그 기준)'}
               <= {p.text for p in dB.paragraphs if p.style.name.startswith('Heading')})
         check('Appendix: phase 잡별 표의 합계 행 이름', any(r.cells[0].text == '단계 합계 (phase 로그)' for t in dB.tables for r in t.rows))

@@ -8,7 +8,7 @@
   끝 열: TotalElapsed_Sec, SrcFile
 
 케이스 연결
-  - JobStart_KST 가 케이스의 잡 시작 시각 앞뒤 10분 안인 잡을 그 케이스의 잡으로 본다.
+  - JobStart_KST 가 케이스의 잡 시작 시각 앞뒤 2분 안인 잡을 그 케이스의 잡으로 본다.
   - Hostname 이 케이스의 VM 이름과 맞는 잡이 있으면 그 잡만 쓴다. 이름이 맞지 않고 같은 시각에 시작한 케이스가 둘 이상이면
     어느 케이스인지 정할 수 없어 쓰지 않는다.
   - 같은 잡이 여러 파일에 들어 있으면 한 번만 센다.
@@ -26,7 +26,7 @@ import statistics
 
 import pandas as pd
 
-MATCH_S = 600
+MATCH_S = 120         # 케이스 잡 시작 시각과 잡 시작 시각을 같은 시각으로 보는 범위(앞뒤 2분, jobs.MATCH_S 와 같은 값)
 _STAGE = re.compile(r'^([A-Za-z][A-Za-z0-9]*)_(self|total)$')
 _TIME_FORMATS = ('%Y-%m-%dT%H-%M-%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d_%H:%M:%S', '%Y-%m-%dT%H:%M:%S',
                  '%Y-%m-%d_%H-%M-%S', '%Y-%m-%d %H-%M-%S')

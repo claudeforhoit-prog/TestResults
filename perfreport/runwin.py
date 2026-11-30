@@ -15,6 +15,7 @@ import pandas as pd
 
 from . import ingest
 
+START_MATCH_S = 120    # 케이스 잡 시작 시각과 잡 시작 시각을 같은 시각으로 보는 범위(앞뒤 2분, jobs.MATCH_S 와 같은 값)
 MARGIN_S = 600          # 잡 실행 구간 앞뒤로 함께 싣는 여유 구간 (10분)
 AUTO_MAX_H = 72         # 종료 시각을 찾을 최대 범위 (잡 시작 후 72시간, 같은 호스트의 다음 케이스 시작 전까지)
 IDLE_PCT = 5.0          # 이 값 미만이면 유휴로 본다 (CPU 사용률 %)
@@ -47,18 +48,18 @@ def ref_match(name, refs):
 
 
 def tat_sets(tat_jobs, start, hosts=None, until=None):
-    """케이스 잡 시작 앞뒤 10분 안에 시작한 세트(같은 잡 종류 · 같은 VM, 시작 10초 안). VM 마다 실행 시간이 가장 긴 세트 1개.
+    """케이스 잡 시작 앞뒤 2분 안에 시작한 세트(같은 잡 종류 · 같은 VM, 시작 10초 안). VM 마다 실행 시간이 가장 긴 세트 1개.
     반환: {VM: {'code', 'jobs', 'mean', 'end'}}. hosts 를 주면 그 VM(짧은 이름)만."""
-    near = [j for j in tat_jobs or [] if abs((j['start'] - pd.Timestamp(start)).total_seconds()) <= 600
+    near = [j for j in tat_jobs or [] if abs((j['start'] - pd.Timestamp(start)).total_seconds()) <= START_MATCH_S
             and (hosts is None or j['host'].lower().split('.')[0] in hosts)]
-    if not near and until is not None:         # 앞뒤 10분 안에 없으면 케이스 구간(다음 케이스 시작 · 72시간 전) 안에서 VM 마다 처음 시작한 잡
-        inw = [j for j in tat_jobs or [] if pd.Timestamp(start) - pd.Timedelta(seconds=600) <= j['start'] < pd.Timestamp(until)
+    if not near and until is not None:         # 앞뒤 2분 안에 없으면 케이스 구간(다음 케이스 시작 · 72시간 전) 안에서 VM 마다 처음 시작한 잡
+        inw = [j for j in tat_jobs or [] if pd.Timestamp(start) - pd.Timedelta(seconds=START_MATCH_S) <= j['start'] < pd.Timestamp(until)
                and (hosts is None or j['host'].lower().split('.')[0] in hosts)]
         first = {}
         for j in inw:
             h = j['host']
             first[h] = min(first.get(h, j['start']), j['start'])
-        near = [j for j in inw if (j['start'] - first[j['host']]).total_seconds() <= 600]
+        near = [j for j in inw if (j['start'] - first[j['host']]).total_seconds() <= START_MATCH_S]
     groups = {}
     for j in sorted(near, key=lambda j: j['start']):
         key = (j['host'], j['code'])
@@ -75,7 +76,7 @@ def tat_sets(tat_jobs, start, hosts=None, until=None):
 
 def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
     """종료 시각 자동 감지. 반환: (종료 시각 또는 None, 설명, {VM: 종료 시각}, TAT 측정 VM 목록).
-    1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 10분 안에 시작한 가장 긴 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
+    1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 2분 안에 시작한 가장 긴 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
       refs(종료 기준 VM)를 주면 그 VM 들만, 없으면 세트 평균 실행 시간이 가장 긴 세트의 50% 이상인 VM 들(짧은 동시 실행 잡의 VM 은 뺀다).
       케이스 종료 = 그 VM 들의 종료 가운데 가장 늦은 시각. VM 마다의 종료 시각도 돌려준다.
     2순위 CPU 사용률: TAT 원장에 기준 VM 의 잡이 없으면 VM 마다 CPU 사용률이 기준값 아래로 10분 이상 이어지기 시작한 분(_cpu_end).
@@ -97,7 +98,7 @@ def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
         sets = tat_sets(tat_jobs, start, set(names), until=until)
         if sets:
             gap = min(min(j['start'] for j in v['jobs']) for v in sets.values()) - pd.Timestamp(start)
-            notes.append(f'잡 시작 앞뒤 10분 안에 TAT 잡이 없어 케이스 구간 안의 첫 세트를 씀 (잡 시작 시각과 {gap.total_seconds() / 60:+.0f}분 차이)')
+            notes.append(f'잡 시작 앞뒤 2분 안에 TAT 잡이 없어 케이스 구간 안의 첫 세트를 씀 (잡 시작 시각과 {gap.total_seconds() / 60:+.0f}분 차이)')
     if not sets and tat_jobs:                  # TAT 원장을 못 쓴 이유
         mine = [j for j in tat_jobs if j['host'].lower().split('.')[0] in names]
         if not mine:

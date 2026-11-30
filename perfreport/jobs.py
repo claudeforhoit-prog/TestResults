@@ -6,12 +6,12 @@
   같은 잡이 두 번 기록된 행은 한 번만 센다.
 
 케이스 연결
-  - 케이스 실행 구간 앞뒤 10분 안에 시작한 잡. hostname 이 케이스의 VM 과 맞는 잡이 있으면 그 잡만 쓴다.
+  - 케이스 실행 구간 앞뒤 2분 안에 시작한 잡. hostname 이 케이스의 VM 과 맞는 잡이 있으면 그 잡만 쓴다.
     hostname 이 어느 케이스의 VM 과도 맞지 않고 같은 구간의 케이스가 여럿이면 어느 케이스인지 정할 수 없어 쓰지 않는다.
 
 잡 구분 (VM 이름이 아니라 기록 내용으로 판단)
   - 세트 = 같은 Job_code · 같은 hostname 에서 시작 시각이 10초 안인 잡 묶음.
-  - TAT 측정 잡 = VM(Job_code · hostname)마다, 케이스 잡 시작 시각 앞뒤 10분 안에 시작한 세트 가운데 잡 elapsed 평균이 가장 긴 세트.
+  - TAT 측정 잡 = VM(Job_code · hostname)마다, 케이스 잡 시작 시각 앞뒤 2분 안에 시작한 세트 가운데 잡 elapsed 평균이 가장 긴 세트.
     판정은 TAT 로그의 기록만 쓴다: 케이스의 잡 종료 시각 · 실행 구간 길이(자동 감지 포함)는 쓰지 않는다. 빨리 끝난 세트도 TAT 측정 잡이다.
     종료 기준 VM 을 정하지 않은 케이스는 잡 elapsed 평균이 가장 긴 세트의 50% 이상인 VM 만 본다(짧은 잡을 반복하는 동시 실행 잡의 VM 제외).
     TAT = 그 세트 잡들의 elapsed 평균.
@@ -30,7 +30,7 @@ import statistics
 import pandas as pd
 
 SET_TOL_S = 10
-MATCH_S = 600
+MATCH_S = 120         # 케이스 잡 시작 시각과 잡 시작 시각을 같은 시각으로 보는 범위(앞뒤 2분). 사용자 지시 2026-12-01 "10분은 넘 길어 2분으로"
 # 그래프 색: 이전 리포트와 같은 색. TAT 막대 = 이전 주간 보고서 TAT 막대(녹), 기준선 = 회색 점선,
 # 동시 실행 잡 평균 막대 = 이전 주간 보고서 동시 실행 잡 막대(파랑), 잡별 elapsed 점 · 선 = 이전 케이스 리포트(동시 실행 잡이 있는 케이스의 주황),
 # 여러 케이스를 한 그래프에 그릴 때의 케이스 색 = 이전 주간 보고서의 케이스 색 순서
@@ -135,7 +135,7 @@ def classify(case, jobs):
         return None
     cs, ce = pd.Timestamp(case['start']), pd.Timestamp(case['end'])
     by = _sets(jobs)
-    # TAT 측정 잡: VM(잡 종류 · hostname)마다 케이스 시작 ±10분에 시작한 세트 가운데 가장 긴 세트. 기록만으로 판정한다(케이스 종료 시각을 쓰지 않는다).
+    # TAT 측정 잡: VM(잡 종류 · hostname)마다 케이스 시작 ±2분에 시작한 세트 가운데 가장 긴 세트. 기록만으로 판정한다(케이스 종료 시각을 쓰지 않는다).
     # 같은 잡을 VM 두 대에서 실행하면 TAT 측정 잡이 둘이 되고, TAT 도 VM 마다 따로 낸다.
     picked, means = {}, {}
     allow = {str(h).lower() for h in case.get('tat_vms') or []}     # 종료 기준 VM(또는 자동으로 고른 TAT 측정 VM)만 TAT 측정 잡 대상
@@ -281,7 +281,7 @@ def assign(cases, jobs, log=print):
                or 'TAT 측정 잡 없음')
             + ''.join(f' · 동시 실행 잡 {g["label"]} {g["sets"]}세트(기준 구간 중 시작 {g["sets_in_window"]}회)' for g in r['conc'])
             + (f' · TAT 측정 잡 대상 VM: {", ".join(c["tat_vms"])} (종료 기준 VM 또는 케이스 시작 때 시작한 가장 긴 세트의 VM)' if c.get('tat_vms') else
-               ' · TAT 측정 잡 판정: 케이스 시작 ±10분에 시작한 세트 (종료 기준 VM 미지정: 가장 긴 세트의 50% 이상인 VM 만)'))
+               ' · TAT 측정 잡 판정: 케이스 시작 ±2분에 시작한 세트 (종료 기준 VM 미지정: 가장 긴 세트의 50% 이상인 VM 만)'))
 
 
 def degradation(tat, base):

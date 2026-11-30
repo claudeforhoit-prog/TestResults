@@ -303,7 +303,7 @@ def job_hint(c, tat_jobs, phase_jobs):
         near = min(st, key=lambda t: abs((t - pd.Timestamp(c['start'])).total_seconds())) if st else None
         out.append(f'{kind}에서 읽은 hostname: {", ".join(hs[:8])}{" 외" if len(hs) > 8 else ""}'
                    + (f', 케이스 잡 시작({pd.Timestamp(c["start"]):%Y-%m-%d %H:%M:%S})에 가장 가까운 잡 시작 {near:%Y-%m-%d %H:%M:%S}' if near is not None else ''))
-    return (' [' + ' / '.join(out) + '. 케이스 정보의 호스트 이름 · VM 은 이 hostname 과 같아야 하고, 잡 시작 시각은 10분 안으로 맞아야 한다]') if out else ''
+    return (' [' + ' / '.join(out) + '. 케이스 정보의 호스트 이름 · VM 은 이 hostname 과 같아야 하고, 잡 시작 시각은 2분 안으로 맞아야 한다]') if out else ''
 
 
 def list_metrics(cases_csv, data_dir, log=print, analysis=None, to_gb=False, to_gbps=False):
