@@ -459,7 +459,7 @@ def main():
                  "    m=re.search(r'\"tatBases\":\\s*\\{\"CASE-A\":\\s*\\[(.*?)\\]',h)\n"
                  "    pics=sorted(os.listdir(os.path.join(base,'o','charts','_compare_multi_cmp')))\n"
                  "    print(json.dumps({'a_rows':[r[0] for r in summ if r[0].startswith('Degradation')],'a_deg':deg[:2],'b_deg':degb[0],"
-                 "'b_run':[r for r in info if r[0].startswith('실행')],"
+                 "'b_run':[r for r in info if r[0]=='TAT' or r[0].startswith('실행')],"
                  "'cmp_head':[x for x in cs[0] if 'Degradation' in x],'cmp_tat_rows':len(ct)-1,'first':tc[0][0][-1:]+tc[0][1][-1:]+tc[0][2][-1:],"
                  "'deg_table':dt_[:2],'pics':pics,'pct':any('막대 위 %' in x for x in pc),'html_n':len(re.findall(r'\"name\"',m.group(1))) if m else 0,"
                  "'html_pct':'degs(c.m.tat, b) + (c.bs.length' in h}))\n")
@@ -472,8 +472,8 @@ def main():
               res.get('a_deg') == [['VM', 'TAT (s)', 'Degradation (%) · 기준선 BM-1', 'Degradation (%) · 기준선 VM-B', 'Degradation (%) · 기준선 NUM'],
                                    ['esx01-vm01', '14,352.00', '+18.64', '+4.00', '+14.82']]
               and res.get('b_deg') == ['VM', 'TAT (s)', '기준선', '구분', '기준선 TAT (s)', 'Degradation (%)'], str(res.get('a_deg')) + str(res.get('b_deg')))
-        check('실행 시간: 케이스 문서와 비교 대상 표에 TAT 평균 (종료 − 시작 값이 아님)',
-              res.get('b_run') == [['실행 시간 (TAT)', '13,264.10 s (TAT 측정 잡의 잡 elapsed 평균, VM 2대 평균)']]
+        check('TAT: 케이스 문서와 비교 대상 표에 TAT 로그의 평균만 (종료 − 시작 값을 적지 않음)',
+              res.get('b_run') == [['TAT', '13,264.10 s (TAT 로그의 잡 elapsed 평균, VM 2대 평균)']]
               and res.get('first') == ['TAT (s)', '14,352.00', '13,264.10'], str(res.get('b_run')) + str(res.get('first')))
         check('비교 리포트: TAT 항목에는 Degradation 을 넣지 않음 (표 · 막대 위 글)', res.get('cmp_tat_rows') == 3 and res.get('pct') is False, str(res))
         check('비교 리포트: Degradation 항목 (기준선마다 그래프 1장, 한 장에 나란히, 표), 고른 기준선만',

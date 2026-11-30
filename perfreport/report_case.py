@@ -384,7 +384,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
     by_role = bool(role_groups)
     in_doc = present if (not by_role or include_unassigned) else [m for m in present if m in roles]
     dur = (case['end'] - case['start']).total_seconds()
-    tats = [float(m['tat']) for m in (jobs or {}).get('mains') or []]      # 실행 시간은 TAT 로 적는다 (종료 − 시작 값을 실행 시간으로 적지 않는다)
+    tats = [float(m['tat']) for m in (jobs or {}).get('mains') or []]      # TAT 는 TAT 로그의 값만. 종료 − 시작(자동 감지 포함) 값은 그래프 · 통계 구간에만 쓴다
     mg = int(case.get('margin_s') or 0)
     nodata = df.empty                  # 지표 데이터 없이 TAT 로그 · phase 로그만 있는 케이스 (BM 등)
     if nodata:
@@ -463,13 +463,13 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
 
     # 1. 케이스 식별
     doc.add_heading('1. 케이스 식별', level=1)
-    end_txt = f'{case["end"]:%Y-%m-%d %H:%M:%S}' + (f' (자동 감지: {case.get("end_reason", "")})' if case.get('end_auto') else '')
+    end_txt = f'{case["end"]:%Y-%m-%d %H:%M:%S}' + (f' (자동 감지: {case.get("end_reason", "")} · 그래프와 통계 구간에만 사용, TAT 계산에 쓰지 않음)' if case.get('end_auto') else '')
     info = [
         ['케이스명', cid], ['테스트 그룹', case.get('group') or '없음'], ['설명', case.get('label') or '없음'], ['호스트', case.get('host') or ', '.join(sorted(df['host'].unique()))],
         ['잡 시작 시각', f'{case["start"]:%Y-%m-%d %H:%M:%S}'], ['잡 종료 시각', end_txt],
     ] + ([['VM 별 잡 종료 시각', ' · '.join(f'{vm} {t}' for vm, t in case['vm_ends'].items())]] if case.get('vm_ends') else []) + [
-        (['실행 시간 (TAT)', f'{sum(tats) / len(tats):,.2f} s (TAT 측정 잡의 잡 elapsed 평균' + (f', VM {len(tats)}대 평균)' if len(tats) > 1 else ')')]
-         if tats else ['실행 구간 길이', f'{dur:,.0f} s (잡 종료 시각 − 잡 시작 시각, TAT 로그 없음)']),
+    ] + ([['TAT', f'{sum(tats) / len(tats):,.2f} s (TAT 로그의 잡 elapsed 평균' + (f', VM {len(tats)}대 평균)' if len(tats) > 1 else ')')]] if tats else []) + [
+        # TAT 는 TAT 로그의 값으로만 적는다. 잡 종료 시각 − 잡 시작 시각(자동 감지 포함)으로 구한 시간은 문서에 적지 않는다
         ['수집 점검', case.get('collection_check', '').split('] ', 1)[-1].split('\n')[0] or '없음'],
     ] + ([] if nodata else [['그래프 표시 구간', f'잡 시작 {mg // 60}분 전 ~ 종료 {mg // 60}분 후' if mg else '잡 실행 구간']]) + [
         ['VM', ', '.join(ents)],
