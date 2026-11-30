@@ -199,6 +199,15 @@ def unit_checks(tmp):
     for k in range(4):
         add('vm02', 'load', t0 + pd.Timedelta(seconds=5 + 3000 * k), 2900)
     c = jobs.classify({'id': 'T', 'start': t0, 'end': t0 + pd.Timedelta(seconds=12600)}, rows)
+    # TAT 측정 잡 판정은 기록만: 케이스 종료 시각이 훨씬 뒤여도(실행 구간의 절반에 못 미쳐도) 케이스 시작 때 시작한 세트는 TAT 측정 잡
+    quick = [{'host': 'vm09', 'code': 'sim', 'info': f'sim_{k + 1}_of_4', 'start': t0 + pd.Timedelta(seconds=k), 'end': t0 + pd.Timedelta(seconds=900 + k),
+              'elapsed': 900.0 + k, 'row': {}} for k in range(4)]
+    cq = jobs.classify({'id': 'Q', 'start': t0, 'end': t0 + pd.Timedelta(hours=10)}, quick)
+    check('잡: 빨리 끝난 세트도 TAT 측정 잡 (케이스 종료 시각을 판정에 쓰지 않음)',
+          bool(cq) and len(cq['mains']) == 1 and cq['mains'][0]['tat'] == 901.5, str(cq and cq['mains']))
+    late = [dict(j, start=j['start'] + pd.Timedelta(minutes=30), end=j['end'] + pd.Timedelta(minutes=30)) for j in quick]
+    cl = jobs.classify({'id': 'L', 'start': t0, 'end': t0 + pd.Timedelta(hours=10)}, late)
+    check('잡: 케이스 시작 ±10분 밖에서 시작한 세트는 TAT 측정 잡이 아님 (시작 기준 유지)', not (cl and cl['mains']), str(cl and cl['mains']))
     check('잡: TAT 측정 잡 판정', len(c['mains']) == 1 and c['mains'][0]['code'] == 'sim' and abs(c['mains'][0]['tat'] - 12000) < 1)
     check('잡: 같은 종류의 다른 실행은 동시 실행 잡에서 제외', [g['code'] for g in c['conc']] == ['load'] and c['mains'][0]['other_sets'] == 1)
 
