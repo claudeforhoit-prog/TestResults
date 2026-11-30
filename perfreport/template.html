@@ -62,6 +62,10 @@ th,td{border-bottom:1px solid var(--border);padding:5px 8px;text-align:right;whi
 th{color:var(--text-secondary);font-weight:600;background:var(--surface-2)}
 td:nth-child(-n+3),th:nth-child(-n+3){text-align:left}
 .tblwrap{overflow-x:auto;margin:8px}
+.mform{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:16px 8px 0;font-size:12.5px;color:var(--text-secondary);grid-column:1/-1}
+.mform b{color:var(--text-primary);font-weight:600}
+.mform select{font-size:12px;padding:2px 4px;border:1px solid var(--border);border-radius:4px;background:transparent;color:inherit}
+.statplot{width:100%;height:var(--ph,440px)}
 @media (max-width:640px){.filters{padding:8px}.box{min-width:100%}.plot{height:340px}}
 </style>
 </head>
@@ -108,7 +112,16 @@ td:nth-child(-n+3),th:nth-child(-n+3){text-align:left}
       <button data-b="0" aria-pressed="false">원 데이터</button>
       <button data-b="60" aria-pressed="false">1분 평균</button>
       <button data-b="300" aria-pressed="false">5분 평균</button>
-      <button data-b="600" aria-pressed="false">10분 평균</button></div></div>
+      <button data-b="600" aria-pressed="false">10분 평균</button></div>
+    <div class="sub" style="margin:10px 0 4px" title="비교 리포트와 같은 양식. 모든 지표에 적용하고, 그래프 위의 '표시 형식' 에서 지표마다 따로 바꿀 수 있다.">지표 표시 형식 (전체 적용 · 지표마다 변경은 그래프 위에서)</div>
+    <div class="seg" id="formSeg">
+      <button data-f="line" aria-pressed="true">시계열</button>
+      <button data-f="bar" aria-pressed="false">막대</button>
+      <button data-f="table" aria-pressed="false">표</button></div>
+    <div class="seg" id="valSeg" style="margin-top:4px" title="막대의 값: 잡 실행 구간의 통계">
+      <button data-s="mean" aria-pressed="true">평균</button>
+      <button data-s="max" aria-pressed="false">최대</button>
+      <button data-s="both" aria-pressed="false">평균과 최대</button></div></div>
 </section>
 <div class="toolbar">
   <span>그래프 위 드래그:</span>
@@ -161,6 +174,7 @@ const lineKey = (cs, s) => `${cs}|${s.entity}|${s.host}`;          // 선택 단
 const MAX_METRICS = 6;
 const st = {tcs: [], sel: new Set(), metrics: [], view: 'one', x: 'sec', dark: false, bin: 'auto',
             drag: 'zoom', linkY: false, xr: null, yr: {}, phaseBand: false,
+            form: 'line', val: 'mean', mform: {},     // 지표 표시 형식(시계열 · 막대 · 표)과 막대의 값. mform: 지표마다 따로 정한 것
             opt: {phase: true, tat: false, conc: false, sets: false}};
 const PH = D.phases || {};      // 케이스별 phase 요약 (리포트 생성기 phase.py): stages · bands · total · load · jobs
 const JB = D.jobs || {};        // 케이스별 잡 정리 (리포트 생성기 jobs.py): main (TAT 측정 잡) · conc (동시 실행 잡)
@@ -429,44 +443,54 @@ function jobBox(id, title){
 }
 const n2 = v => Math.round(v * 100) / 100, f2 = v => n2(v).toLocaleString('ko-KR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
-// TAT: 체크한 케이스 가운데 TAT 측정 잡이 있는 케이스마다 막대 1개. 케이스의 기준선이 있으면 Degradation, 기준선이 모두 같으면 점선
+// TAT: 체크한 케이스 가운데 TAT 측정 잡이 있는 케이스마다 막대 1개(막대 위에는 TAT 값만). 모든 케이스의 기준선 목록이 같으면 기준선 TAT 마다 점선. Degradation 은 아래 표에 기준선마다 열로 적는다
 function drawTat(cfg){
   document.getElementById('tatbox').innerHTML = '';
   const items = [];
   D.cases.filter(c => st.tcs.includes(c.id) && JB[c.id]).forEach(c => (JB[c.id].mains || []).forEach(m => items.push({c, m})));
   if (!items.length || !st.opt.tat) return;
-  const baseOf = id => { const b = (D.tatBases || {})[id] || D.tatBase; return b && b.value > 0 ? b : null; };
+  const basesOf = id => { const v = (D.tatBases || {})[id] || D.tatBase; return (Array.isArray(v) ? v : (v ? [v] : [])).filter(b => b && b.value > 0); };
   const bname = b => b.name || b.note || '기준선';
   const degv = (y, b) => (y - b.value) / b.value * 100;
-  const degs = (y, b) => b ? `${degv(y, b) >= 0 ? '+' : ''}${degv(y, b).toFixed(2)}%` : '';
-  const bases = items.map(o => baseOf(o.c.id));
-  const any = bases.some(Boolean);
-  const one = any && bases.every(b => b && b.value === bases[0].value && bname(b) === bname(bases[0])) ? bases[0] : null;
-  const div = jobBox('tatbox', '그림. TAT (케이스 · VM 마다 TAT 측정 잡의 잡 elapsed 평균' + (one ? ' · 점선 = 기준선' : '') + (any ? ' · 막대 위 % = Degradation' : '') + ')');
+  const degs = (y, b) => `${degv(y, b) >= 0 ? '+' : ''}${degv(y, b).toFixed(2)}%`;
+  const bases = items.map(o => basesOf(o.c.id));
+  const any = bases.some(bs => bs.length);
+  const many = bases.some(bs => bs.length > 1);
+  const sig = bs => bs.map(b => bname(b) + '=' + b.value).join('|');
+  const same = any && bases.every(bs => sig(bs) === sig(bases[0])) ? bases[0] : [];
+  const div = jobBox('tatbox', '그림. TAT (케이스 · VM 마다 TAT 측정 잡의 잡 elapsed 평균' + (same.length ? ' · 점선 = 기준선 TAT' : '') + ')');
   const multi = items.some(o => (JB[o.c.id].mains || []).length > 1);
-  const cs = items.map((o, i) => ({id: multi ? `${o.c.id} · ${o.m.label}` : o.c.id, m: o.m, b: bases[i]}));
-  const ys = cs.map(c => c.m.tat), mx = Math.max(...ys, ...bases.filter(Boolean).map(b => b.value)) || 1;
+  const cs = items.map((o, i) => ({id: multi ? `${o.c.id} · ${o.m.label}` : o.c.id, m: o.m, bs: bases[i]}));
+  const ys = cs.map(c => c.m.tat), mx = Math.max(...ys, ...bases.flat().map(b => b.value)) || 1;
   const JC = D.jobColors;
   const data = [{type: 'bar', x: cs.map(c => c.id), y: ys, marker: {color: JC.tat},
     textfont: {color: st.dark ? css('--text-primary') : JC.ink},
-    text: cs.map(c => `<b>${f2(c.m.tat)}</b>` + (c.b ? `<br>${degs(c.m.tat, c.b)}` : '')),
+    text: cs.map(c => `<b>${f2(c.m.tat)}</b>`),
     textposition: 'outside', cliponaxis: false,
-    customdata: cs.map(c => { const m = c.m; return [m.label, m.jobs.length, f2(m.min), f2(m.max), c.b ? ` · Degradation ${degs(m.tat, c.b)} (기준선 ${bname(c.b)} ${f2(c.b.value)} s)` : '']; }),
+    customdata: cs.map(c => { const m = c.m; return [m.label, m.jobs.length, f2(m.min), f2(m.max), c.bs.map(b => `<br>Degradation ${degs(m.tat, b)} (기준선 ${bname(b)} ${f2(b.value)} s)`).join('')]; }),
     hovertemplate: '%{x} · %{customdata[0]}<br>TAT %{y:,.2f} s (잡 %{customdata[1]}개 평균 · 최소 %{customdata[2]} · 최대 %{customdata[3]})%{customdata[4]}<extra></extra>'}];
-  const extra = one ? {shapes: [{type: 'line', xref: 'paper', x0: 0, x1: 1, y0: one.value, y1: one.value, line: {color: JC.base, width: 1.3, dash: 'dash'}}],
-    annotations: [{xref: 'paper', x: 1, y: one.value, xanchor: 'right', yanchor: 'bottom', showarrow: false, font: {size: 11, color: st.dark ? css('--text-secondary') : JC.ink2},
-                   text: `기준선 ${bname(one)} ${f2(one.value)} s`}]} : {};
+  const dashes = ['dash', 'dot', 'dashdot', 'longdash', 'longdashdot'];
+  const extra = same.length ? {shapes: same.map((b, k) => ({type: 'line', xref: 'paper', x0: 0, x1: 1, y0: b.value, y1: b.value, line: {color: JC.base, width: 1.3, dash: dashes[k % dashes.length]}})),
+    // 기준선이 하나면 선 위에 이름, 여럿이면 값이 가까운 선의 글이 겹치므로 오른쪽 위에 값이 큰 순서로 모아 적는다
+    annotations: same.length === 1
+      ? [{xref: 'paper', x: 1, y: same[0].value, xanchor: 'right', yanchor: 'bottom', showarrow: false, font: {size: 11, color: st.dark ? css('--text-secondary') : JC.ink2},
+          text: `기준선 ${bname(same[0])} ${f2(same[0].value)} s`}]
+      : [{xref: 'paper', yref: 'paper', x: 1, y: 1.0, xanchor: 'right', yanchor: 'top', align: 'right', showarrow: false, font: {size: 11, color: st.dark ? css('--text-secondary') : JC.ink2},
+          bgcolor: css('--surface-1'), borderpad: 3,
+          text: '기준선 (점선, 값이 큰 순서)<br>' + same.slice().sort((a, b) => b.value - a.value).map(b => `${bname(b)} ${f2(b.value)} s`).join('<br>')}]} : {};
   Plotly.newPlot(div, data, jobLayout('TAT (s)', mx, {...extra, showlegend: false, bargap: 0.5}), cfg);
-  const t = document.createElement('div'); t.className = 'ptitle'; t.textContent = '표. TAT 측정 잡';
+  const t = document.createElement('div'); t.className = 'ptitle'; t.textContent = '표. TAT 측정 잡' + (any ? ' 과 기준선 대비 Degradation' : '');
   const w = document.createElement('div'); w.className = 'tblwrap';
+  const lead = o => `<td style="text-align:left">${o.c.id}</td><td style="text-align:left">${o.m.code}</td><td style="text-align:left">${o.m.hosts.join(', ')}</td>`
+      + `<td>${o.m.jobs.length}</td><td style="text-align:left">${o.m.jobs.map(j => f2(j[4])).join(' · ')}</td><td><b>${f2(o.m.tat)}</b></td>`
+      + `<td>${f2(o.m.max - o.m.min)}</td>`;
+  // Degradation 열: 이 표에 나온 기준선마다 한 열(이름 순서는 처음 나온 순서). 케이스가 고르지 않은 기준선의 칸은 비운다
+  const cols = []; bases.flat().forEach(b => { if (!cols.some(x => bname(x) === bname(b) && x.value === b.value)) cols.push(b); });
+  const pick = (bs, c) => bs.find(b => bname(b) === bname(c) && b.value === c.value);
   w.innerHTML = '<table><thead><tr><th style="text-align:left">케이스</th><th style="text-align:left">TAT 측정 잡</th><th style="text-align:left">호스트</th><th>잡 수</th>'
     + '<th style="text-align:left">잡마다의 elapsed (s)</th><th>TAT (s)</th><th>최대 − 최소 (s)</th>'
-    + (any ? '<th style="text-align:left">기준선</th><th>기준선 TAT (s)</th><th>Degradation</th>' : '') + '</tr></thead><tbody>'
-    + items.map((o, i) => `<tr><td style="text-align:left">${o.c.id}</td><td style="text-align:left">${o.m.code}</td><td style="text-align:left">${o.m.hosts.join(', ')}</td>`
-      + `<td>${o.m.jobs.length}</td><td style="text-align:left">${o.m.jobs.map(j => f2(j[4])).join(' · ')}</td><td><b>${f2(o.m.tat)}</b></td>`
-      + `<td>${f2(o.m.max - o.m.min)}</td>`
-      + (any ? (bases[i] ? `<td style="text-align:left">${bname(bases[i])}${bases[i].kind ? ' (' + bases[i].kind + ')' : ''}</td><td>${f2(bases[i].value)}</td><td>${degs(o.m.tat, bases[i])}</td>` : '<td></td><td></td><td></td>') : '')
-      + '</tr>').join('') + '</tbody></table>'
+    + cols.map(c => `<th>Degradation<br>기준선 ${bname(c)}${c.kind ? ' (' + c.kind + ')' : ''} ${f2(c.value)} s</th>`).join('') + '</tr></thead><tbody>'
+    + items.map((o, i) => `<tr>${lead(o)}` + cols.map(c => { const b = pick(bases[i], c); return `<td>${b ? degs(o.m.tat, b) : ''}</td>`; }).join('') + '</tr>').join('') + '</tbody></table>'
     + (any ? '<div class="sub">Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100</div>' : '');
   document.getElementById('tatbox').append(t, w);
 }
@@ -665,6 +689,55 @@ function makePlot(box, key, title, small, data, ytitle, cfg, metric, band){
   return p;
 }
 
+// ── 지표 표시 형식: 시계열 · 막대 · 표 (비교 리포트와 같은 양식) ─────────────
+// 막대와 표는 잡 실행 구간의 통계(D.stats)를 쓴다. 막대 하나 = 케이스 + VM, 색은 시계열의 선 색과 같다.
+const FORMS = [['line', '시계열'], ['bar', '막대'], ['table', '표']], VALS = [['mean', '평균'], ['max', '최대'], ['both', '평균과 최대']];
+function formOf(m){ return st.mform[m] || {form: st.form, val: st.val}; }
+function formRow(box, m, f){
+  const row = document.createElement('div'); row.className = 'mform';
+  row.innerHTML = `<b>${m}</b><span>표시 형식</span><select title="이 지표만 바꾼다">${FORMS.map(([k, t]) => `<option value="${k}" ${k === f.form ? 'selected' : ''}>${t}</option>`).join('')}</select>`
+    + `<span>값</span><select title="막대의 값 (잡 실행 구간의 통계)" ${f.form === 'bar' ? '' : 'disabled'}>${VALS.map(([k, t]) => `<option value="${k}" ${k === f.val ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  const [a, b] = row.querySelectorAll('select');
+  a.onchange = () => { st.mform[m] = {form: a.value, val: f.val}; draw(true); };
+  b.onchange = () => { st.mform[m] = {form: f.form, val: b.value}; draw(true); };
+  box.appendChild(row);
+}
+function statRows(m){
+  const order = Object.fromEntries(D.vms.map((v, i) => [vmKey(v), i]));
+  const rows = D.stats.filter(s => s.metric === m && st.tcs.includes(s.case) && st.sel.has(lineKey(s.case, s)));
+  return rows.sort((a, b) => (D.cases.findIndex(c => c.id === a.case) - D.cases.findIndex(c => c.id === b.case)) || (order[vmKey(a)] - order[vmKey(b)]));
+}
+function drawStat(box, m, f, cfg){
+  const rows = statRows(m);
+  if (!rows.length) return false;
+  const cell = document.createElement('div'); cell.style.gridColumn = '1/-1'; box.appendChild(cell);
+  const t = document.createElement('div'); t.className = 'ptitle'; cell.appendChild(t);
+  if (f.form === 'table') {
+    t.textContent = `표. ${ytitleOf(m)} · 케이스 · VM 마다 통계 (잡 실행 구간)`;
+    const w = document.createElement('div'); w.className = 'tblwrap';
+    w.innerHTML = '<table><thead><tr><th>케이스</th><th>VM</th><th>호스트</th><th>표본 수</th><th>평균</th><th>최소</th><th>최대</th><th>p95</th></tr></thead><tbody>'
+      + rows.map(s => `<tr><td><span class="sw" style="display:inline-block;vertical-align:middle;margin-right:6px;border-color:${lineColor(lineKey(s.case, s))}"></span>${s.case}</td><td>${s.entity}</td><td>${s.host}</td>`
+        + `<td>${s.n}</td><td><b>${fmt(s.mean)}</b></td><td>${fmt(s.min)}</td><td>${fmt(s.max)}</td><td>${fmt(s.p95)}</td></tr>`).join('') + '</tbody></table>';
+    cell.appendChild(w);
+    return true;
+  }
+  const label = VALS.find(v => v[0] === f.val)[1];
+  t.textContent = `그림. ${ytitleOf(m)} · ${label} (잡 실행 구간 · 막대 하나 = 케이스 + VM)`;
+  const div = document.createElement('div'); div.className = 'statplot'; cell.appendChild(div);
+  const oneCase = new Set(rows.map(s => s.case)).size === 1;
+  const x = rows.map(s => oneCase ? s.entity : `${s.case}<br>${s.entity}`), cols = rows.map(s => lineColor(lineKey(s.case, s)));
+  const bar = (k, name, op) => ({type: 'bar', name, x, y: rows.map(s => s[k]), marker: {color: cols, opacity: op},
+    text: rows.map(s => fmt(s[k])), textposition: 'outside', cliponaxis: false, textfont: {color: css('--text-primary'), size: 11},
+    customdata: rows.map(s => [s.case, s.entity, s.n]), hovertemplate: `%{customdata[0]} · %{customdata[1]}<br>${name} %{y:,.4~g} ${unit(m)} (표본 %{customdata[2]}개)<extra></extra>`});
+  const data = f.val === 'both' ? [bar('mean', '평균', 1), bar('max', '최대', 0.5)] : [bar(f.val, label, 1)];
+  const ys = data.flatMap(d => d.y).filter(v => v != null), mx = Math.max(...ys, 0), mn = Math.min(...ys, 0);
+  const lay = jobLayout(ytitleOf(m), mx || 1, {showlegend: false, barmode: 'group', bargap: rows.length > 3 ? 0.3 : 0.5,
+    ...(f.val === 'both' ? {annotations: [{xref: 'paper', yref: 'paper', x: 1, y: 1.06, xanchor: 'right', showarrow: false, font: {size: 11, color: css('--text-secondary')}, text: '진한 막대 = 평균 · 옅은 막대 = 최대'}]} : {})});
+  lay.yaxis.tickformat = ''; lay.yaxis.range = [mn < 0 ? mn * 1.15 : 0, (mx || 1) * 1.15];
+  Plotly.newPlot(div, data, lay, cfg);
+  return true;
+}
+
 function draw(keepRange){
   const box = document.getElementById('plots'); box.innerHTML = ''; box.classList.remove('grid'); plots = [];
   if (!keepRange) { st.yr = {}; }
@@ -687,6 +760,9 @@ function draw(keepRange){
   if (st.phaseBand && st.view === 'one' && phCases.length > 1)
     note([warn.join(' '), '여러 케이스를 한 그래프에 겹치면 케이스마다 phase 구간이 달라 배경 밴드를 그리지 않습니다. 케이스별 그래프에서 보십시오.'].filter(Boolean).join(' '));
   st.metrics.forEach(m => {
+    const f = formOf(m);
+    formRow(box, m, f);
+    if (f.form !== 'line') { if (!drawStat(box, m, f, jcfg)) empty.push(m); return; }      // 막대 · 표: 지표마다 1개 (케이스를 한 그림에)
     if (st.view === 'one') {                         // 지표마다 그래프 1개, 선 = 케이스 + VM
       const t = picked(null, m).map(s => trace(s, b));
       if (t.length) makePlot(box, 'm:' + m, m, multi, t, ytitleOf(m), cfg, m, oneBand);
@@ -704,6 +780,7 @@ function draw(keepRange){
   drawStats();
 }
 function recolor(){
+  if (st.metrics.some(m => formOf(m).form !== 'line')) { draw(true); renderVms(); return; }      // 막대 · 표가 있으면 다시 그린다
   plots.forEach(p => {
     const idx = p.data.map((_, i) => i);
     Plotly.restyle(p.div, {'line.color': p.data.map(t => lineColor(t.meta))}, idx);
@@ -773,6 +850,8 @@ document.getElementById('mNone').onclick = () => { st.metrics = []; renderMetric
 seg('viewSeg', 'v', v => { st.view = v; draw(true); });
 seg('xSeg', 'x', v => { st.x = v; st.xr = null; draw(); });
 seg('binSeg', 'b', v => { st.bin = v; draw(true); });
+seg('formSeg', 'f', v => { st.form = v; st.mform = {}; draw(true); });      // 전체 적용: 지표마다 따로 정한 것은 지운다
+seg('valSeg', 's', v => { st.val = v; st.mform = {}; draw(true); });
 seg('dragSeg', 'd', v => { st.drag = v; plots.forEach(p => Plotly.relayout(p.div, {dragmode: v})); });
 document.getElementById('linkY').onchange = e => { st.linkY = e.target.checked; st.yr = {}; applyRanges(false); };
 if (Object.keys(PH).length) document.getElementById('phaseBandWrap').hidden = false;

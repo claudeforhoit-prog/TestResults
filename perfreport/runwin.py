@@ -46,11 +46,19 @@ def ref_match(name, refs):
     return any(fnmatch.fnmatchcase(n, p) if any(ch in p for ch in '*?') else p.strip('*') in n for p in refs)
 
 
-def tat_sets(tat_jobs, start, hosts=None):
+def tat_sets(tat_jobs, start, hosts=None, until=None):
     """케이스 잡 시작 앞뒤 10분 안에 시작한 세트(같은 잡 종류 · 같은 VM, 시작 10초 안). VM 마다 실행 시간이 가장 긴 세트 1개.
     반환: {VM: {'code', 'jobs', 'mean', 'end'}}. hosts 를 주면 그 VM(짧은 이름)만."""
     near = [j for j in tat_jobs or [] if abs((j['start'] - pd.Timestamp(start)).total_seconds()) <= 600
             and (hosts is None or j['host'].lower().split('.')[0] in hosts)]
+    if not near and until is not None:         # 앞뒤 10분 안에 없으면 케이스 구간(다음 케이스 시작 · 72시간 전) 안에서 VM 마다 처음 시작한 잡
+        inw = [j for j in tat_jobs or [] if pd.Timestamp(start) - pd.Timedelta(seconds=600) <= j['start'] < pd.Timestamp(until)
+               and (hosts is None or j['host'].lower().split('.')[0] in hosts)]
+        first = {}
+        for j in inw:
+            h = j['host']
+            first[h] = min(first.get(h, j['start']), j['start'])
+        near = [j for j in inw if (j['start'] - first[j['host']]).total_seconds() <= 600]
     groups = {}
     for j in sorted(near, key=lambda j: j['start']):
         key = (j['host'], j['code'])
@@ -65,12 +73,13 @@ def tat_sets(tat_jobs, start, hosts=None):
     return best
 
 
-def detect_end(df, start, refs=None, tat_jobs=None, hosts=None):
+def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
     """종료 시각 자동 감지. 반환: (종료 시각 또는 None, 설명, {VM: 종료 시각}, TAT 측정 VM 목록).
     1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 10분 안에 시작한 가장 긴 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
       refs(종료 기준 VM)를 주면 그 VM 들만, 없으면 세트 평균 실행 시간이 가장 긴 세트의 50% 이상인 VM 들(짧은 동시 실행 잡의 VM 은 뺀다).
       케이스 종료 = 그 VM 들의 종료 가운데 가장 늦은 시각. VM 마다의 종료 시각도 돌려준다.
-    2순위 CPU 사용률: TAT 원장에 기준 VM 의 잡이 없으면 VM 마다 CPU 사용률이 기준값 아래로 10분 이상 이어지기 시작한 분(_cpu_end)."""
+    2순위 CPU 사용률: TAT 원장에 기준 VM 의 잡이 없으면 VM 마다 CPU 사용률이 기준값 아래로 10분 이상 이어지기 시작한 분(_cpu_end).
+    3순위 AnonPages: CPU 사용률 지표가 없으면(THP 만 수집) 메모리 반환 시점(_mem_end). 반환이 없으면 데이터 마지막 시각."""
     notes, who = [], '케이스 VM'
     ents = sorted(set(df['entity'].astype(str)) | set(hosts or []))     # hosts: 지표 데이터가 없는 케이스의 잡 기록 호스트
     if refs:
@@ -84,6 +93,23 @@ def detect_end(df, start, refs=None, tat_jobs=None, hosts=None):
             notes.append(f'종료 기준 VM({"; ".join(refs)})이 데이터에 없어 케이스의 모든 VM 으로 판단')
     names = {e.lower().split('.')[0]: e for e in ents}
     sets = tat_sets(tat_jobs, start, set(names))
+    if not sets and until is not None:
+        sets = tat_sets(tat_jobs, start, set(names), until=until)
+        if sets:
+            gap = min(min(j['start'] for j in v['jobs']) for v in sets.values()) - pd.Timestamp(start)
+            notes.append(f'잡 시작 앞뒤 10분 안에 TAT 잡이 없어 케이스 구간 안의 첫 세트를 씀 (잡 시작 시각과 {gap.total_seconds() / 60:+.0f}분 차이)')
+    if not sets and tat_jobs:                  # TAT 원장을 못 쓴 이유
+        mine = [j for j in tat_jobs if j['host'].lower().split('.')[0] in names]
+        if not mine:
+            hs = sorted({j['host'].lower().split('.')[0] for j in tat_jobs})
+            notes.append(f'TAT 원장 잡 {len(tat_jobs)}건 중 케이스 호스트 · VM({", ".join(sorted(names)) or "-"})의 잡 없음'
+                         f' (TAT 원장 호스트: {", ".join(hs[:8])}{" 외" if len(hs) > 8 else ""})')
+        else:
+            near = min(mine, key=lambda j: abs((j['start'] - pd.Timestamp(start)).total_seconds()))
+            notes.append(f'케이스 호스트의 TAT 잡 {len(mine)}건 중 잡 시작 시각과 가장 가까운 잡이 '
+                         f'{(near["start"] - pd.Timestamp(start)).total_seconds() / 60:+.0f}분 차이 ({near["start"]:%Y-%m-%d %H:%M:%S})')
+    elif not sets:
+        notes.append('TAT 원장 없음')
     if sets and not refs:                      # 기준 VM 을 정하지 않았으면 TAT 측정 세트로 볼 만큼 긴 세트의 VM 만
         top = max(v['mean'] for v in sets.values())
         sets = {h: v for h, v in sets.items() if v['mean'] >= top * 0.5}
@@ -106,7 +132,65 @@ def detect_end(df, start, refs=None, tat_jobs=None, hosts=None):
     tail = (' · ' + ' · '.join(notes)) if notes else ''
     if cpu_end is not None:
         return cpu_end, f'{who} 의 {cpu_why}' + tail, {k: f'{t:%Y-%m-%d %H:%M:%S}' for k, t in vm_ends.items()}, []
+    if cpu_metric(df) is None:                 # 3순위: CPU 지표 없이 THP 만 수집한 경우 AnonPages 메모리 반환 시점
+        for e in ents:
+            t, _ = _mem_end(df[df['entity'] == e], start)
+            if t is not None:
+                vm_ends[e] = t
+        mem_end, mem_why = _mem_end(df, start)
+        if mem_end is not None:
+            return mem_end, f'{who} 의 {mem_why}' + tail, {k: f'{t:%Y-%m-%d %H:%M:%S}' for k, t in vm_ends.items()}, []
+        cpu_why += f' · {mem_why}'
     return None, cpu_why + tail, {}, []
+
+
+MEM_DROP = 0.20         # AnonPages 가 실행 중 p95 와 최솟값 사이의 이 비율 아래로 내려가면 메모리 반환(잡 종료)으로 본다
+
+
+def mem_metric(df):
+    """종료 판정용 메모리 지표: VM(호스트) 전체 AnonPages, 없으면 AnonHugePages. 노드별 지표(node0 · …)는 쓰지 않는다."""
+    from . import units
+    names = [m for m in dict.fromkeys(df['metric']) if ' · ' not in m]
+    for key in ('anonpages', 'anonhugepages'):
+        hit = [m for m in names if (units._anon_parts(m) or (None, None))[1] == key]
+        if hit:
+            return hit[0]
+    return None
+
+
+def _mem_end(df, start):
+    """THP 만 수집한 경우의 종료 판정. 잡이 끝나면 프로세스 메모리(AnonPages)가 반환되는 점을 쓴다.
+    신호 = VM 들의 같은 분 AnonPages 최댓값(5분 이동 중앙값). 기준값 = 최솟값 + (p95 - 최솟값) × MEM_DROP.
+    신호가 기준값 미만으로 IDLE_MIN_S 이상 이어지기 시작한 분을 종료 시각으로 쓴다. 반환: (종료 시각 또는 None, 설명)."""
+    m = mem_metric(df)
+    if not m:
+        return None, 'AnonPages · AnonHugePages 지표도 없음'
+    d = df[(df['metric'] == m) & (df['t'] >= start)]
+    if d.empty:
+        return None, f'{m} 데이터가 잡 시작 이후에 없음'
+    s = d.assign(t=d['t'].dt.floor('min')).groupby('t')['value'].max().sort_index()
+    s = s.rolling(SMOOTH_N, center=True, min_periods=1).median()
+    s = s[s.index >= start + pd.Timedelta(seconds=MIN_RUN_S)]
+    if s.empty:
+        return None, f'{m} 데이터가 잡 시작 {MIN_RUN_S // 60}분 이후에 없음'
+    hi, lo = float(s.quantile(0.95)), float(s.min())
+    th = lo + (hi - lo) * MEM_DROP
+    times, idle = list(s.index), list(s < th) if hi > lo else [False] * len(s)
+    i = 0
+    while i < len(times):
+        if idle[i]:
+            j = i
+            while j + 1 < len(times) and idle[j + 1]:
+                j += 1
+            if (times[j] - times[i]).total_seconds() >= IDLE_MIN_S:
+                return times[i], (f'{m} VM 최댓값(5분 이동 중앙값)이 메모리 반환 기준값 미만으로 {IDLE_MIN_S // 60}분 이상 '
+                                  f'유지되기 시작한 시각 (CPU 사용률 지표 없음, 기준값 = 최솟값 + (실행 중 p95 - 최솟값) × {MEM_DROP:.0%})')
+            i = j + 1
+        else:
+            i += 1
+    last = d['t'].max()
+    return last, (f'메모리 반환 구간 없이 데이터가 끝나 데이터 마지막 시각을 씀 (CPU 사용률 지표 없음, '
+                  f'{m} 이 기준값 미만으로 {IDLE_MIN_S // 60}분 이상 유지되는 구간을 찾지 못함)')
 
 
 def _cpu_end(df, start):

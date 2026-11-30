@@ -6,7 +6,7 @@
   - 꺾은선: 시계열. 가로축 = 경과 시간, 케이스 · VM 마다 선 1개
 색: 케이스마다 색 계열(palette.py) 하나, 그 케이스의 VM 은 계열의 색을 순서대로 받는다.
 대상 VM: 지표마다 '포함할 VM'(이름에 그 글자가 든 VM, 쉼표로 여러 개, 빈 값 = 전부).
-기준선: 리포트마다 하나(없을 수 있다). TAT 막대에 점선과 Degradation.
+기준선: 리포트마다 여러 개를 고를 수 있다(없을 수 있다). TAT 막대에는 기준선 TAT 점선만 긋고, Degradation 은 전용 항목(막대 또는 표)으로 싣는다.
 """
 import os
 import re
@@ -18,13 +18,15 @@ from docx.shared import Cm
 from . import analyze, docx_base, jobs as jobs_mod, palette as P, report_case as RC, report_docx as D
 
 TAT, PHASE, CONC = 'TAT', 'phase 소요 시간', '동시 실행 잡 elapsed'
+DEG = 'Degradation'                  # 기준선 대비 TAT Degradation (%): 막대(기준선마다 1장 또는 한 장에 나란히) 또는 표
 SUMMARY = '요약 표'
-JOB_ITEMS = (TAT, PHASE, CONC)
+JOB_ITEMS = (TAT, DEG, PHASE, CONC)
 STATS = {'mean': '평균', 'min': '최소', 'max': '최대'}
 JOB_STAT = 'jobs'                    # 요약 표: 잡별 값(TAT 는 잡마다의 elapsed, phase 는 잡마다의 단계 합계)
 JOB_STAT_ITEMS = (TAT, PHASE)
 VALUES = {'mean': '평균', 'max': '최대', 'mean_max': '평균과 최대', 'series': '시계열'}
-CHARTS = {'bar': '막대', 'stack': '누적 막대', 'line': '꺾은선', 'table': '표'}
+CHARTS = {'bar': '막대', 'stack': '누적 막대', 'line': '꺾은선', 'table': '표',
+          'bar_base': '막대 (기준선마다 1장)', 'bar_group': '막대 (기준선 나란히)'}
 plt, mticker = RC.plt, RC.matplotlib.ticker
 
 
@@ -40,6 +42,8 @@ def default_item(metric):
                 'item_stats': {}, 'orient': 'case_rows', 'baseline': '', 'phase_split': False}
     if metric == PHASE:
         return {'metric': metric, 'value': 'mean', 'chart': 'stack', 'vms': ''}
+    if metric == DEG:                # baselines: 쓸 기준선 이름(리포트 기준선 가운데). 비우면 리포트 기준선 전부
+        return {'metric': metric, 'value': 'mean', 'chart': 'bar_base', 'vms': '', 'baselines': []}
     return {'metric': metric, 'value': 'mean', 'chart': 'bar', 'vms': ''}
 
 
@@ -53,6 +57,8 @@ def chart_choices(metric):
         return ['bar', 'table']
     if metric == CONC:
         return ['bar']
+    if metric == DEG:
+        return ['bar_base', 'bar_group', 'table']
     return ['bar', 'line', 'table']
 
 
@@ -64,19 +70,24 @@ def normalize(item):
         it['chart'], it['value'] = 'table', 'mean'
         it['stats'] = [x for x in STATS if x in (it.get('stats') or [])] or ['mean']
         it['orient'] = it['orient'] if it.get('orient') in ('case_rows', 'item_rows') else 'case_rows'
-        it['items'] = [x for x in dict.fromkeys(it.get('items') or []) if x and x not in (SUMMARY, CONC)]
+        it['items'] = [x for x in dict.fromkeys(it.get('items') or []) if x and x not in (SUMMARY, CONC, DEG)]
         old = it.get('item_stats') or {}
         it['item_stats'] = {k: ([x for x in list(STATS) + [JOB_STAT] if x in (old.get(k) or []) and (x != JOB_STAT or k in JOB_STAT_ITEMS)]
                                 or list(it['stats'])) for k in it['items']}
-        it['baseline'] = str(it.get('baseline') or '')
+        # 기준선 이름 목록(여러 개). 이전 판의 양식은 baseline 에 이름 하나만 있다
+        names = it.get('baselines') if isinstance(it.get('baselines'), (list, tuple)) else ([it.get('baseline')] if it.get('baseline') else [])
+        it['baselines'] = [str(x) for x in dict.fromkeys(names) if x]
+        it['baseline'] = it['baselines'][0] if it['baselines'] else ''
         it.pop('diff', None)
         return it
+    if it['metric'] == DEG:
+        it['baselines'] = [str(x) for x in dict.fromkeys(it.get('baselines') or []) if x]
     ok = chart_choices(it['metric'])
     if it['chart'] not in ok:
         it['chart'] = ok[0]
     if it['chart'] == 'line' or (it['value'] == 'series' and 'line' in ok):
         it['chart'], it['value'] = 'line', 'series'
-    elif it['chart'] in ('table', 'stack') or it['metric'] in (TAT, CONC):
+    elif it['chart'] in ('table', 'stack') or it['metric'] in (TAT, CONC, DEG):
         it['value'] = 'mean'
     elif it['value'] == 'series':
         it['value'] = 'mean'
@@ -110,13 +121,38 @@ def validate(spec, known_cases=None):
             out.append('요약 표에 넣을 항목(TAT, phase, 지표)을 하나 이상 고르십시오. (넣을 지표 목록에서 요약 표를 두 번 누름)')
     if not (spec.get('word') or spec.get('html')):
         out.append('출력(Word, HTML)을 하나 이상 체크하십시오.')
-    b = spec.get('baseline')
-    if b is not None and not b.get('has_data'):          # 대표 케이스 데이터가 있는 기준선은 TAT 를 그 데이터에서 계산한다
+    for b in base_list(spec.get('baselines') if spec.get('baselines') is not None else spec.get('baseline'), valid=False):
+        if b.get('has_data'):                             # 대표 케이스 데이터가 있는 기준선은 TAT 를 그 데이터에서 계산한다
+            continue
         try:
             if float(b.get('value') or 0) <= 0:
                 raise ValueError
         except (TypeError, ValueError):
             out.append(f'리포트 기준선 {b.get("name", "")} 의 TAT 가 비어 있습니다.')
+    return out
+
+
+def case_tat(case):
+    """케이스의 TAT 글: TAT 측정 잡의 잡 elapsed 평균. TAT 측정 VM 이 여러 대면 VM 별 TAT 의 평균(기준선 대표 케이스 TAT 와 같은 방식). 없으면 빈 글."""
+    ts = [float(m['tat']) for m in ((case.get('jobs') or {}).get('mains') or [])]
+    return f'{sum(ts) / len(ts):,.2f}' if ts else ''
+
+
+def base_list(v, valid=True):
+    """기준선 하나(dict) 또는 여러 개(목록) → 목록. valid 면 TAT 값이 0 보다 큰 것만 남기고 value 를 숫자로 바꾼다."""
+    out = []
+    for b in (v if isinstance(v, (list, tuple)) else [v]):
+        if not isinstance(b, dict):
+            continue
+        if valid:
+            try:
+                x = float(b.get('value') or 0)
+            except (TypeError, ValueError):
+                x = 0
+            if x <= 0:
+                continue
+            b = dict(b, value=x)
+        out.append(b)
     return out
 
 
@@ -153,12 +189,13 @@ def _short_names(names):
 
 def bar_chart(path, groups, ylabel, base=None, pair=False):
     """groups: [(케이스 표시 이름, [(막대 아래 이름, 값, 색, 막대 위 덧글, 둘째 값)])]. pair 면 막대마다 평균(진한 색)과 최대(빗금)를 나란히.
-    base: (값, 이름) 이면 가로 점선."""
+    base: (값, 이름) 또는 그 목록이면 기준선마다 가로 점선(선 모양으로 구분)."""
+    bases = [base] if isinstance(base, tuple) else list(base or [])
     fig, ax = plt.subplots(figsize=(14, 7.5), dpi=RC.CHART_DPI)
     nmax = max(len(g[1]) for g in groups) or 1
     slot = 0.8 / nmax
     bw = slot * (0.42 if pair else 0.8)
-    top = max([v for _, bars in groups for b in bars for v in (b[1], b[4] if pair and b[4] is not None else b[1])] + [base[0] if base else 0]) or 1.0
+    top = max([v for _, bars in groups for b in bars for v in (b[1], b[4] if pair and b[4] is not None else b[1])] + [b[0] for b in bases]) or 1.0
     xt, xl = [], []
     # 가로축 글자 겹침 방지: 막대 아래 이름(VM)은 한 칸에 들어가지 않으면 기울이고, 케이스 이름은 칸 폭에 맞춰 줄을 바꾼다
     short = [_short_names([b[0] for b in bars]) for _, bars in groups]
@@ -181,7 +218,8 @@ def bar_chart(path, groups, ylabel, base=None, pair=False):
             else:
                 ax.bar(x, val, width=bw, color=color, zorder=3)
                 ax.text(x, val + top * 0.012, _fmt(val) + (f'\n{note}' if note else ''), ha='center', va='bottom', fontsize=11.5,
-                        color=P.TEXT_PRIMARY, linespacing=1.25)
+                        color=P.TEXT_PRIMARY, linespacing=1.25, zorder=5,
+                        bbox=({'facecolor': 'white', 'edgecolor': 'none', 'pad': 1.5} if bases else None))      # 기준선 점선이 값 글자를 지나지 않게 한다
             if sub and nmax > 1:
                 if tilt:
                     ax.text(x + bw * 0.25, -top * 0.015, subs[bi][:18], ha='right', va='top', fontsize=10.5, color=P.TEXT_SECONDARY,
@@ -190,20 +228,59 @@ def bar_chart(path, groups, ylabel, base=None, pair=False):
                     ax.text(x, -top * 0.02, subs[bi], ha='center', va='top', fontsize=10.5, color=P.TEXT_SECONDARY)
         xt.append(gi)
         xl.append(textwrap.fill(gname, wrap))
-    if base:
-        ax.axhline(base[0], color=jobs_mod.COLORS['base'], linewidth=1.6, linestyle=(0, (5, 4)), zorder=2)
-        ax.annotate(f'기준선 {base[1]}\n{base[0]:,.2f}', xy=(1.01, base[0]), xycoords=('axes fraction', 'data'), ha='left', va='center',
+    styles = [(0, (5, 4)), (0, (1, 2)), (0, (7, 3, 1, 3)), (0, (10, 3)), (0, (3, 2, 1, 2, 1, 2))]
+    placed = []                                    # 오른쪽 바깥 글의 세로 위치: 값이 가까운 기준선끼리 겹치지 않게 벌린다
+    for bi, b in enumerate(sorted(bases, key=lambda x: x[0])):
+        k = bases.index(b)
+        ax.axhline(b[0], color=jobs_mod.COLORS['base'], linewidth=1.6, linestyle=styles[k % len(styles)], zorder=2)
+        y = b[0] if not placed else max(b[0], placed[-1] + top * 0.085)
+        placed.append(y)
+        ax.annotate(f'기준선 {b[1]}\n{b[0]:,.2f}', xy=(1.01, b[0]), xytext=(1.01, y), xycoords=('axes fraction', 'data'),
+                    textcoords=('axes fraction', 'data'), ha='left', va='center',
                     fontsize=11.5, color=P.TEXT_SECONDARY, annotation_clip=False)      # 그림 오른쪽 바깥: 막대 · 값과 겹치지 않는다
     ax.set_xticks(xt)
     ax.set_xticklabels(xl, fontsize=13)
     ax.tick_params(axis='x', pad=((16 + min(longest, 18) * 3.7) if tilt else 22) if nmax > 1 else 6, length=0)     # 기울인 이름 아래에 케이스 이름
     ax.set_xlim(-0.6, len(groups) - 0.4)
-    ax.set_ylim(0, top * (1.2 if not pair else (1.2 if bw_in < 0.42 else 1.13)))
+    nl = max([str(b[3] or '').count('\n') for _, bars in groups for b in bars] or [0])      # 막대 위 덧글이 여러 줄이면 위 여유를 늘린다
+    ax.set_ylim(0, top * ((1.2 if not pair else (1.2 if bw_in < 0.42 else 1.13)) + 0.055 * nl))
     _axes(ax, ylabel)
     if pair:
         from matplotlib.patches import Patch
         ax.legend(handles=[Patch(facecolor='#777777', label='Mean'), Patch(facecolor='#777777', alpha=0.45, hatch='//', edgecolor='white', label='Max')],
                   loc='upper left', bbox_to_anchor=(1.01, 1.0), frameon=False, fontsize=12)
+    return _save(fig, path)
+
+
+def deg_chart(path, bars, title='', legend=None):
+    """Degradation 막대그래프. 값이 음수(기준선보다 빠름)일 수 있어 0 선을 두고 위아래로 그린다.
+    bars: [(가로축 이름, [(값, 색)])]. 한 칸에 막대가 여럿이면(기준선 나란히) legend = [(이름, 색)] 로 구분한다."""
+    fig, ax = plt.subplots(figsize=(14, 7.5), dpi=RC.CHART_DPI)
+    nmax = max(len(b[1]) for b in bars) or 1
+    slot = 0.8 / nmax
+    bw = slot * 0.85
+    vals = [v for _, vs in bars for v, _ in vs]
+    lo, hi = min(vals + [0.0]), max(vals + [0.0])
+    span = (hi - lo) or 1.0
+    wrap = max(8, int(11.5 / max(1, len(bars)) / 0.115))
+    for gi, (_, vs) in enumerate(bars):
+        for bi, (v, color) in enumerate(vs):
+            x = gi + (bi - (len(vs) - 1) / 2) * slot
+            ax.bar(x, v, width=bw, color=color, zorder=3)
+            ax.text(x, v + span * (0.015 if v >= 0 else -0.015), f'{v:+.2f}', ha='center', va='bottom' if v >= 0 else 'top',
+                    fontsize=11.5, color=P.TEXT_PRIMARY)
+    ax.axhline(0, color=P.TEXT_SECONDARY, linewidth=1.0, zorder=4)
+    ax.set_xticks(range(len(bars)))
+    ax.set_xticklabels([textwrap.fill(n, wrap) for n, _ in bars], fontsize=13)
+    ax.tick_params(axis='x', length=0, pad=8)
+    ax.set_xlim(-0.6, len(bars) - 0.4)
+    ax.set_ylim(lo - span * 0.12, hi + span * 0.12)
+    _axes(ax, 'Degradation (%)')
+    if title:
+        ax.set_title(title, loc='left', fontsize=14, color=P.TEXT_PRIMARY, pad=12)
+    if legend:
+        from matplotlib.patches import Patch
+        ax.legend(handles=[Patch(facecolor=c, label=n) for n, c in legend], loc='upper left', bbox_to_anchor=(1.01, 1.0), frameon=False, fontsize=12)
     return _save(fig, path)
 
 
@@ -288,7 +365,7 @@ def summary_values(it, sel, st):
 
 
 def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=None):
-    """요약 표. 행 · 열 방향과 항목마다의 통계는 설정대로. base = {'name', 'value'} 기준선이면 TAT 에 Degradation (%) 를 붙인다."""
+    """요약 표. 행 · 열 방향과 항목마다의 통계는 설정대로. base = {'name', 'value'} 기준선(또는 그 목록)이면 TAT 에 기준선마다 Degradation (%) 를 붙인다."""
     it = normalize(it)
     vals, cols = summary_values(it, sel, st)
     D._sub(doc, title, 2)
@@ -296,31 +373,29 @@ def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=No
         D._notes(doc, ['고른 케이스에 이 항목의 값이 없음'])
         return
     keys = [k for c in sel for k in sorted([k for k in vals if k[0] == c['name']], key=lambda k: _tail(k[1]))]
-    bv = None
-    try:
-        bv = float(base['value']) if base and float(base.get('value') or 0) > 0 else None
-    except (TypeError, ValueError):
-        bv = None
+    bl = base_list(base)
     # 같은 항목의 열은 한데 모은다(케이스마다 잡 수가 달라 잡 열이 뒤에 붙는 경우)
     order = list(dict.fromkeys(c_[0] for c_ in cols))
     rank = {k: n for n, k in enumerate(list(STATS))}
     cols = sorted(cols, key=lambda c_: (order.index(c_[0]), rank.get(c_[1], 10), int(c_[1][3:]) if c_[1].startswith('job') else 0))
-    if bv and ('TAT (s)', 'mean') in cols:                  # 기준선 대비 Degradation: TAT 평균 열 뒤
-        k_ = cols.index(('TAT (s)', 'mean'))
-        last = max(n for n, c_ in enumerate(cols) if c_[0] == 'TAT (s)' and not c_[1].startswith('job'))
-        cols.insert(last + 1, ('TAT (s)', 'deg'))
-        for row in vals.values():
-            if ('TAT (s)', 'mean') in row:
-                row[('TAT (s)', 'deg')] = (row[('TAT (s)', 'mean')] - bv) / bv * 100
-        del k_
+    deg = bool(bl) and ('TAT (s)', 'mean') in cols
     secs = {'TAT (s)', 'phase 합계 (s)', 'Load (s)', 'Compute (s)'}
-    stat_name = dict(STATS, deg='Degradation (%)')
+    stat_name = dict(STATS)
+    if deg:                                                 # 기준선 대비 Degradation: TAT 통계 열 뒤, 기준선마다 한 열
+        last = max(n for n, c_ in enumerate(cols) if c_[0] == 'TAT (s)' and not c_[1].startswith('job'))
+        for n, b in enumerate(bl):
+            key = f'deg{n}'
+            cols.insert(last + 1 + n, ('TAT (s)', key))
+            stat_name[key] = 'Degradation (%)' + (f' · 기준선 {b.get("name") or n + 1}' if len(bl) > 1 else '')
+            for row in vals.values():
+                if ('TAT (s)', 'mean') in row:
+                    row[('TAT (s)', key)] = (row[('TAT (s)', 'mean')] - b['value']) / b['value'] * 100
     for _, s_ in cols:
         if s_.startswith('job'):
             stat_name[s_] = f'잡 {s_[3:]}'
 
     def num(i, s_, v):
-        return f'{v:+.2f}' if s_ == 'deg' else (f'{v:,.2f}' if i in secs else analyze.fmt(v))
+        return f'{v:+.2f}' if s_.startswith('deg') else (f'{v:,.2f}' if i in secs else analyze.fmt(v))
     unit_of = lambda i: units.get(i) or ''
     label = lambda i: i if (i.endswith(')') or not unit_of(i)) else f'{i} ({unit_of(i)})'
     if it['orient'] == 'case_rows':
@@ -335,8 +410,8 @@ def summary_table(doc, it, sel, st, units, table, D, title='요약 표', base=No
                    ('phase: phase 로그 기준, 잡별 단계 합계' + (' · Load = init 단계 끝까지 누적, Compute = 합계 − Load' if it.get('phase_split') else '')
                     if any(c_[0] == 'phase 합계 (s)' for c_ in cols) else ''),
                    ('지표: 잡 실행 구간의 VM 별 통계' if any(c_[0] not in secs for c_ in cols) else ''),
-                   (f'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 기준선 {base.get("name") or ""} {bv:,.2f} s'
-                    + (f' ({base["src"]})' if base.get('src') else '') if bv and ('TAT (s)', 'deg') in cols else ''),
+                   ('Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100' if deg else ''),
+                   ] + [f'기준선 {b.get("name") or ""}: TAT {b["value"]:,.2f} s' + (f' ({b["src"]})' if b.get('src') else '') for b in (bl if deg else [])] + [
                    (f'포함할 VM: {it["vms"]}' if vm_tokens(it.get('vms')) else '')])
 
 
@@ -351,9 +426,9 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
     for i, c in enumerate(sel):
         c['name'] = (c.get('name') or '').strip() or c['case'].get('display') or c['id']
         c['colors'] = P.palette_colors(P.palette_index(c['palette'])) if c.get('palette') else auto[i % len(auto)]   # 색 계열 이름 또는 1부터 센 번호
-    base = spec.get('baseline')
-    bval = float(base['value']) if base and float(base.get('value') or 0) > 0 else None
-    bname = (base or {}).get('name') or '기준선'
+    bl = base_list(spec.get('baselines') if spec.get('baselines') is not None else spec.get('baseline'))     # 리포트 기준선: 여러 개 가능
+    for b in bl:
+        b['name'] = b.get('name') or '기준선'
     title = (spec.get('title') or '').strip() or '비교 리포트'
     chart_dir = os.path.join(outdir, 'charts', '_compare_' + RC.safe_name(title))
     os.makedirs(chart_dir, exist_ok=True)
@@ -387,14 +462,15 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
     doc.add_heading(title, level=0)
     doc.add_paragraph(f'작성일: {date}')
     doc.add_heading('1. 비교 대상', level=1)
-    table('비교 대상 케이스', ['표시 이름', '케이스명', '설명', '호스트', '잡 시작', '잡 종료', '실행 시간 (s)'],
+    table('비교 대상 케이스', ['표시 이름', '케이스명', '설명', '호스트', '잡 시작', '잡 종료', 'TAT (s)'],
           [[c['name'], c['case'].get('show_id') or c['id'], (c['case'].get('label') or '') + ('' if c['case'].get('baseline') else ' (이전 결과)' if c['case'].get('prior') else ''), c['case'].get('host') or '', f'{meta[c["id"]]["start"]:%Y-%m-%d %H:%M:%S}',
-            f'{meta[c["id"]]["end"]:%Y-%m-%d %H:%M:%S}', f'{(meta[c["id"]]["end"] - meta[c["id"]]["start"]).total_seconds():,.0f}'] for c in sel])
-    D._notes(doc, ['그래프 가로축의 케이스 순서와 색: 위 표의 순서, 케이스마다 색 계열 1개(같은 케이스의 VM 은 계열 안의 색으로 구분)',
+            f'{meta[c["id"]]["end"]:%Y-%m-%d %H:%M:%S}', case_tat(c['case'])] for c in sel])
+    D._notes(doc, ['TAT: TAT 측정 잡의 잡 elapsed 평균 (TAT 측정 VM 이 여러 대면 VM 별 TAT 의 평균, TAT 로그가 없는 케이스는 빈 칸)',
+                   '그래프 가로축의 케이스 순서와 색: 위 표의 순서, 케이스마다 색 계열 1개(같은 케이스의 VM 은 계열 안의 색으로 구분)',
                    '통계 기준: 잡 실행 구간(시작~종료 시각)의 수집값',
-                   (f'기준선: {bname} ({base.get("kind") or "구분 없음"}) TAT {bval:,.2f} s'
-                    + (f', 조건 {base["cond"]}' if base.get('cond') else '') + (f' ({base["src"]})' if base.get('src') else '')
-                    if bval else '기준선: 지정 없음')])
+                   ] + ([f'기준선: {b["name"]} ({b.get("kind") or "구분 없음"}) TAT {b["value"]:,.2f} s'
+                         + (f', 조건 {b["cond"]}' if b.get('cond') else '') + (f' ({b["src"]})' if b.get('src') else '') for b in bl]
+                        or ['기준선: 지정 없음']))
 
     doc.add_heading('2. 지표별 비교', level=1)
     for k, raw in enumerate(spec['metrics'], 1):
@@ -403,35 +479,61 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
         who = f'포함할 VM: {it["vms"]}' if toks else '포함할 VM: 전부'
         png = os.path.join(chart_dir, f'{k:02d}.png')
         if m == SUMMARY:
-            summary_table(doc, it, sel, st, units, table, D, '요약 표', it.get('baseline_obj'))
+            summary_table(doc, it, sel, st, units, table, D, '요약 표', it.get('baseline_objs') if it.get('baseline_objs') is not None else it.get('baseline_obj'))
             continue
-        if it['chart'] == 'table':                # 지표 하나를 표로: 평균 · 최소 · 최대, TAT 면 리포트 기준선 대비 Degradation
+        if it['chart'] == 'table' and m != DEG:   # 지표 하나를 표로: 평균 · 최소 · 최대 (Degradation 은 전용 항목의 표)
             summary_table(doc, {'metric': SUMMARY, 'items': [m], 'stats': ['mean', 'min', 'max'], 'vms': it.get('vms', ''),
-                                'phase_split': m == PHASE}, sel, st, units, table, D, f'{m} · 표', base if bval else None)
+                                'phase_split': m == PHASE}, sel, st, units, table, D, f'{m} · 표', None)
             continue
-        if m == TAT:
-            groups, rows = [], []
+        if m in (TAT, DEG):
+            groups, rows, flat = [], [], []
             for c in sel:
                 mains = [x for x in ((c['case'].get('jobs') or {}).get('mains') or []) if not toks or any(vm_match(h, toks) for h in x['hosts'])]
                 bars = []
                 for i, x in enumerate(mains):
-                    deg = jobs_mod.degradation(x['tat'], bval)
                     host = ', '.join(x['hosts']) or x['label']
-                    bars.append((host, x['tat'], c['colors'][i % len(c['colors'])], f'{deg:+.2f}%' if deg is not None else '', None))
-                    rows.append([c['name'], c['case'].get('label') or '', host, f'{x["tat"]:,.2f}']
-                                + ([bname, f'{bval:,.2f}', f'{deg:+.2f}'] if bval else []))
+                    color = c['colors'][i % len(c['colors'])]
+                    bars.append((host, x['tat'], color, '', None))
+                    rows.append([c['name'], c['case'].get('label') or '', host, f'{x["tat"]:,.2f}'])
+                    flat.append((c['name'] + (f'\n{_short_names([", ".join(y["hosts"]) or y["label"] for y in mains])[i]}' if len(mains) > 1 else ''),
+                                 c['name'], host, x['tat'], color))
                 if bars:
                     groups.append((c['name'], bars))
+        if m == TAT:                              # 막대와 TAT 값, 기준선 TAT 는 점선. Degradation 은 전용 항목(Degradation)으로 싣는다
             D._sub(doc, 'TAT', 2)
             if not groups:
                 D._notes(doc, ['고른 케이스에 TAT 측정 잡이 없음 (잡 TAT 원장 필요)', who])
                 continue
-            picture(bar_chart(png, groups, 'TAT (s)', (bval, bname) if bval else None), '그림. 케이스별 TAT',
-                    ['막대: TAT 측정 잡의 잡 elapsed 평균' + (' · 점선: 기준선 · 막대 위 %: Degradation' if bval else ''), who])
-            table('케이스별 TAT' + (' 와 기준선 대비 Degradation' if bval else ''),
-                  ['케이스', '설명', 'VM', 'TAT (s)'] + (['기준선', '기준선 TAT (s)', 'Degradation (%)'] if bval else []), rows)
-            if bval:
-                D._notes(doc, ['Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 양수는 기준선 대비 TAT 증가'])
+            picture(bar_chart(png, groups, 'TAT (s)', [(b['value'], b['name']) for b in bl]), '그림. 케이스별 TAT',
+                    ['막대: TAT 측정 잡의 잡 elapsed 평균' + (' · 점선: 기준선 TAT' if bl else ''), who])
+            table('케이스별 TAT', ['케이스', '설명', 'VM', 'TAT (s)'], rows)
+        elif m == DEG:                            # 기준선 대비 Degradation: 고른 기준선만(비우면 리포트 기준선 전부)
+            D._sub(doc, 'Degradation', 2)
+            want = it.get('baselines') or []
+            use = [b for b in bl if not want or b['name'] in want]
+            gone = [w_ for w_ in want if w_ not in [b['name'] for b in bl]]
+            if not use or not flat:
+                D._notes(doc, ['리포트 기준선이 없어 Degradation 을 계산하지 않음 (탭 4 리포트 기준선 지정 필요)' if not use
+                               else '고른 케이스에 TAT 측정 잡이 없음 (잡 TAT 원장 필요)', who])
+                continue
+            dv = lambda t, b: jobs_mod.degradation(t, b['value'])
+            formula = 'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 양수는 기준선 대비 TAT 증가'
+            extra = [f'리포트 기준선에 없어 제외한 기준선: {", ".join(gone)}' if gone else '', who]
+            if it['chart'] == 'bar_base':         # 기준선마다 그래프 1장, 막대 색은 케이스 색
+                for bi_, b in enumerate(use):
+                    path = png if bi_ == 0 else png[:-4] + f'_{bi_ + 1}.png'
+                    picture(deg_chart(path, [(lab, [(dv(t, b), col)]) for lab, _, _, t, col in flat], f'기준선 {b["name"]} ({b["value"]:,.2f} s)'),
+                            f'그림. 기준선 {b["name"]} 대비 Degradation', [f'기준선 {b["name"]}: TAT {b["value"]:,.2f} s', formula] + extra)
+            elif it['chart'] == 'bar_group':      # 그래프 1장, 케이스마다 기준선별 막대를 나란히
+                bcol = jobs_mod.COLORS['cases']
+                cols = [bcol[(2 + 2 * bi_) % len(bcol)] for bi_ in range(len(use))]
+                picture(deg_chart(png, [(lab, [(dv(t, b), cols[bi_]) for bi_, b in enumerate(use)]) for lab, _, _, t, _ in flat],
+                                  legend=[(f'기준선 {b["name"]} ({b["value"]:,.2f} s)', cols[bi_]) for bi_, b in enumerate(use)]),
+                        '그림. 기준선 대비 Degradation', ['막대: 케이스(VM)마다 기준선별 Degradation', formula] + extra)
+            else:                                 # 표: 행 = 케이스 · VM, 열 = TAT 와 기준선별 Degradation
+                table('기준선 대비 Degradation', ['케이스', 'VM', 'TAT (s)'] + [f'Degradation (%) · 기준선 {b["name"]}' for b in use],
+                      [[cn, host, f'{t:,.2f}'] + [f'{dv(t, b):+.2f}' for b in use] for _, cn, host, t, _ in flat])
+                D._notes(doc, [f'기준선 {b["name"]}: TAT {b["value"]:,.2f} s' + (f' ({b["src"]})' if b.get('src') else '') for b in use] + [formula] + extra)
         elif m == PHASE:
             items = [(c['name'], c['case']['phase']) for c in sel if c['case'].get('phase')]
             D._sub(doc, 'phase 소요 시간', 2)

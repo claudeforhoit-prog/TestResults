@@ -206,3 +206,102 @@ def derive_thp(df):
     if not add:
         return df
     return pd.concat([df] + add, ignore_index=True)
+
+
+# ── 계산 지표 정의 파일 (profiles/calc_metrics.yaml) ─────────────────────────
+# 값 = 분자 ÷ 분모 × 배수. 같은 케이스 · VM · 시각의 값끼리 계산한다.
+# 평균은 잡 실행 구간의 분자 합계 ÷ 분모 합계 × 배수다 (시각마다의 비율을 평균하면 instruction 이 적은 구간이 같은 무게로 들어간다).
+CALC_FILE = 'profiles/calc_metrics.yaml'
+SUM_MEANS = {}          # {(계산 지표 이름, 케이스, VM): 구간 합계 기준 평균}. analyze.stats_table 이 평균 칸에 쓴다
+
+
+def load_calc(path):
+    """계산 지표 정의 파일 → [{name, num, den, scale, unit}]. 파일이 없으면 빈 목록. 잘못 적은 줄은 건너뛴다."""
+    import os
+    import yaml
+    if not path or not os.path.exists(path):
+        return []
+    doc = yaml.safe_load(open(path, encoding='utf-8')) or {}
+    out = []
+    for d in doc.get('metrics') or []:
+        if not isinstance(d, dict) or not all(str(d.get(k) or '').strip() for k in ('name', 'num', 'den')):
+            continue
+        try:
+            scale = float(d.get('scale', 1) or 1)
+        except (TypeError, ValueError):
+            continue
+        out.append({'name': str(d['name']).strip(), 'num': str(d['num']).strip(), 'den': str(d['den']).strip(),
+                    'scale': scale, 'unit': str(d.get('unit') or '').strip()})
+    return out
+
+
+def _leaf(name):
+    head, _, last = name.rpartition('|')
+    return head, last.strip().lower()
+
+
+def calc_pairs(names, defs):
+    """[(분자 지표, 분모 지표, 만들 이름, 정의)]: 이름의 마지막 부분이 맞고 앞부분이 같은 지표끼리 짝짓는다. 이미 있는 이름은 만들지 않는다."""
+    names = list(names)
+    have = set(names)
+    by = {}
+    for m in names:
+        if ' · ' in m:                       # 노드별 지표(node0 · …)는 쓰지 않는다
+            continue
+        by.setdefault(_leaf(m), m)
+    out = []
+    for d in defs or []:
+        for (head, leaf), num in list(by.items()):
+            if leaf != d['num'].lower():
+                continue
+            den = by.get((head, d['den'].lower()))
+            new = f'{head}|{d["name"]}' if head else d['name']
+            if den and new not in have:
+                have.add(new)
+                out.append((num, den, new, d))
+    return out
+
+
+def calc_names(names, defs):
+    """지표 목록용: 만들어질 계산 지표 이름을 덧붙인 목록."""
+    names = list(names)
+    return names + [new for _, _, new, _ in calc_pairs(names, defs)]
+
+
+def derive_calc(df, defs):
+    """정의 파일의 계산 지표 행을 덧붙인다. 반환: (표, [(만든 이름, 식 설명)])."""
+    if df.empty or not defs:
+        return df, []
+    pairs = calc_pairs(dict.fromkeys(df['metric']), defs)
+    keys = ['case', 'entity', 't']
+    add, made = [], []
+    for num, den, new, d in pairs:
+        a = df[df['metric'] == num]
+        b = df.loc[df['metric'] == den, keys + ['value']].drop_duplicates(keys).rename(columns={'value': '_den'})
+        j = a.merge(b, on=keys, how='inner')
+        j = j[j['value'].notna() & (j['_den'] > 0)]
+        if j.empty:
+            continue
+        run = j[j['in_run']] if 'in_run' in j else j
+        for (case, ent), g in run.groupby(['case', 'entity']):
+            SUM_MEANS[(new, case, ent)] = float(g['value'].sum() / g['_den'].sum() * d['scale'])
+        j['value'] = j['value'].astype(float) / j['_den'].astype(float) * d['scale']
+        j = j.drop(columns=['_den'])
+        j['metric'], j['unit'] = new, d['unit']
+        add.append(j)
+        made.append((new, f'{d["num"]} ÷ {d["den"]} × {d["scale"]:g}'))
+    if not add:
+        return df, []
+    return pd.concat([df] + add, ignore_index=True), made
+
+
+def apply_sum_means(st):
+    """통계 표의 평균을 계산 지표의 구간 합계 기준 평균으로 바꾼다 (계산 지표 행만)."""
+    if not SUM_MEANS or st.empty:
+        return st
+    v = [SUM_MEANS.get(k) for k in zip(st['metric'], st['case'], st['entity'])]
+    hit = [x is not None for x in v]
+    if any(hit):
+        st = st.copy()
+        st.loc[hit, 'mean'] = [x for x in v if x is not None]
+    return st

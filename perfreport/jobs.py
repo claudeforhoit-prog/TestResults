@@ -34,7 +34,8 @@ MATCH_S = 600
 # 여러 케이스를 한 그래프에 그릴 때의 케이스 색 = 이전 주간 보고서의 케이스 색 순서
 COLORS = {'tat': '#68AD3B', 'base': '#A6A6A6', 'conc': '#3D7CAB', 'dot': '#A05010', 'ink': '#333F48', 'ink2': '#6E7880',
           'cases': ['#9DC3E6', '#6FA8CE', '#3D7CAB', '#2E5F86', '#1F3864', '#A12D26']}
-_FMT = ('%Y-%m-%d_%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%Y/%m/%d %H:%M:%S', '%Y-%m-%d_%H-%M-%S')
+_FMT = ('%Y-%m-%d_%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%Y/%m/%d %H:%M:%S', '%Y-%m-%d_%H-%M-%S',
+        '%Y-%m-%dT%H-%M-%S', '%Y-%m-%d %H-%M-%S')        # 뒤 두 가지: phase 로그와 같은 형식(2026-01-05T10-00-01)
 NEED = ('PSStartTime', 'PSEndTime', 'Job_elapse')
 
 
@@ -82,7 +83,10 @@ def read_jobs(path):
         e = _when(r.get('PSEndTime')) or s + pd.Timedelta(seconds=el)
         info = str(r.get('job_info') or '').strip()
         code = str(r.get('Job_code') or '').strip() or re.sub(r'_\d+_of_\d+$', '', info) or 'job'
-        out.append({'host': str(r.get('hostname') or '').strip(), 'code': code, 'info': info,
+        host = r.get('hostname')
+        if host is None:                            # 열 이름의 대소문자가 달라도(Hostname · HOSTNAME) 읽는다
+            host = next((v for k, v in r.items() if k.lower() == 'hostname'), '')
+        out.append({'host': str(host or '').strip(), 'code': code, 'info': info,
                     'start': s, 'end': e, 'elapsed': el, 'file': path, 'row': r})
     return out
 

@@ -1,6 +1,8 @@
 """통계와 기준 케이스 대비 비교. 모든 수치는 여기서만 계산한다 (LLM 은 계산하지 않는다)."""
 import pandas as pd
 
+from . import units as _units
+
 STATS = ['n', 'mean', 'p95', 'max', 'min']
 STAT_LABEL = {'n': '표본 수', 'mean': '평균', 'p95': 'p95', 'max': '최댓값', 'min': '최솟값'}
 
@@ -12,7 +14,7 @@ def stats_table(df):
     g = df.groupby(keys)['value']
     out = g.agg(n='count', mean='mean', max='max', min='min')
     out['p95'] = g.quantile(0.95)                   # 그룹마다 함수를 부르지 않는 묶음 계산 (결과는 같다)
-    return out.reset_index()
+    return _units.apply_sum_means(out.reset_index())      # 계산 지표의 평균은 구간 합계 기준 (units.derive_calc)
 
 
 def compare(stats, baseline, stat='mean'):

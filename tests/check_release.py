@@ -119,6 +119,7 @@ def unit_checks(tmp):
           str(sorted(set(d1['metric']))))
     check('자동 인식 CSV: 시각 · 대상 열 이름이 다른 파일', set(d2['entity']) == {'bm01'} and list(set(d2['metric'])) == ['perf cycles'] and d2['t'].notna().all())
     tpl = open(os.path.join(APP_DIR, 'perfreport', 'template.html'), encoding='utf-8').read()
+    check('HTML: 지표 표시 형식(시계열 · 막대 · 표)과 막대의 값 선택', all(k in tpl for k in ('id="formSeg"', 'id="valSeg"', 'function drawStat', 'function formRow')))
     check('HTML: 첫 번째 선 대비 차이 열 없음, 차이 기준 기본 비교 안 함', '첫 번째 선' not in tpl and '(비교 안 함)' in tpl)
 
     # 요약 파일 저장: 다른 프로그램(백신 · DRM)이 파일을 잡고 있어 바꿔치기가 실패하는 경우
@@ -237,6 +238,24 @@ def unit_checks(tmp):
     got = d[d['metric'] == units.THP_COVERAGE]
     check('THP Coverage: coverage 지표가 없는 케이스에만 계산', list(got['case']) == ['B'] and abs(got['value'].iloc[0] - 50.0) < 1e-6)
 
+    # 계산 지표 정의 파일: 값 = 분자 ÷ 분모 × 배수, 평균은 잡 실행 구간의 합계끼리 나눈 값
+    defs = units.load_calc(os.path.join(ROOT, units.CALC_FILE))
+    recs = []
+    for i, (ins, miss) in enumerate([(1000.0, 10.0), (9000.0, 10.0), (5000.0, 0.0)]):
+        for m, v in (('Guest Perf Generic|Instructions', ins), ('Guest Perf Generic|DTLB_Load_Miss', miss)):
+            recs.append({'case': 'K', 'entity': 'vm01', 'host': 'h', 'role': 'vm', 't': t0 + pd.Timedelta(minutes=i), 'metric': m, 'value': v, 'unit': '', 'in_run': i < 2})
+    d, made = units.derive_calc(pd.DataFrame(recs), defs)
+    nm = 'Guest Perf Generic|DTLB_Load_Miss_PTI'
+    got = d[d['metric'] == nm].sort_values('t')
+    from perfreport import analyze as _an
+    stc = _an.stats_table(d)
+    row = stc[stc['metric'] == nm]
+    check('계산 지표: 정의 파일의 PTI 지표 계산(시각마다 값, 앞부분 유지)', [n for n, _ in made] == [nm] and [round(v, 3) for v in got['value']] == [10.0, 1.111, 0.0], str(made))
+    check('계산 지표: 평균은 잡 실행 구간의 분자 합계 ÷ 분모 합계', len(row) == 1 and abs(row['mean'].iloc[0] - 2.0) < 1e-9 and abs(row['max'].iloc[0] - 10.0) < 1e-9, str(row[['mean', 'max']].values))
+    check('계산 지표: 지표 목록에 계산 지표 이름 추가, 이미 있는 이름은 만들지 않음',
+          units.calc_names(['Instructions', 'Cache_Miss'], defs) == ['Instructions', 'Cache_Miss', 'Cache_Miss_PTI']
+          and units.calc_names(['Instructions', 'Cache_Miss', 'Cache_Miss_PTI'], defs) == ['Instructions', 'Cache_Miss', 'Cache_Miss_PTI'])
+
     # 용지: A4 세로 → A4 가로 → A3 가로
     sizes = []
     for wcm in (16.5, 25, 31.5):
@@ -337,8 +356,8 @@ def main():
             check('비교 리포트: 지표 그래프 형식 표 (평균 · 최소 · 최대)', mt is not None and len(mt.rows[0].cells) == 5 and len(mt.rows) == 9)
             h2 = [x for x in h2 if x not in ('요약 표', 'Memory > Usage (%) · 표')]
             check('비교 리포트: 지표 순서대로 소제목', h2 == ['TAT', 'phase 소요 시간', 'CPU > Usage (%) · 평균과 최대', 'CPU > Usage (%) · 시계열'], str(h2))
-            tat = next((t for t in d4.tables if t.rows[0].cells[-1].text == 'Degradation (%)'), None)
-            check('비교 리포트: TAT 표에 기준선과 Degradation', tat is not None and len(tat.rows) >= 3)
+            tat = next((t for t in d4.tables if [c.text for c in t.rows[0].cells] == ['케이스', '설명', 'VM', 'TAT (s)']), None)
+            check('비교 리포트: TAT 표는 TAT 만 (Degradation 은 전용 항목)', tat is not None and len(tat.rows) >= 3)
             cells = [c.text for t in d4.tables for r in t.rows for c in r.cells]
             txt = '\n'.join([p.text for p in d4.paragraphs] + cells)
             check('비교 리포트: 문서에 | 없음 · 통제 용어 0건', '|' not in txt and not [t for t in terms if re.search(t['ban'], txt)])
@@ -414,6 +433,82 @@ def main():
         check('기준선 대표 케이스: TAT 를 비우면 대표 케이스 TAT 로그로 Degradation, phase 막대에 기준선', res.get('a_src') and res.get('a_phase'), str(res) + r7.stderr[-400:])
         check('기준선 대표 케이스: 적은 TAT 가 먼저, 기준선 대비 지표 표', res.get('b_src') and res.get('b_metric'), str(res))
         check('기준선 대표 케이스: 비교 리포트 케이스로 사용, 두 번째부터 저장한 요약 사용', res.get('cmp') == ['BM', 'BM-1'] and res.get('cached'), str(res))
+        # 기준선 여러 개 · Degradation 전용 항목 · 비교 대상 표의 TAT
+        code8 = ("import json,sys,os,docx,re\n"
+                 "from perfreport.build import run_csv\n"
+                 "if __name__=='__main__':\n"
+                 "    base=sys.argv[1]; os.makedirs(base); os.environ['PERFREPORT_DATA']=os.path.join(base,'pd')\n"
+                 "    b1={'name':'BM-1','kind':'BM','tat':'','data':os.path.join(base,'..','bm','data'),'host':'bm01','start':'2026-01-05 10:00:00'}\n"
+                 "    b2={'name':'VM-B','kind':'VM','tat':'13800','data':'samples/sample_data','host':'esx01','start':'2026-01-05 15:00:00','end':'2026-01-05 19:00:00'}\n"
+                 "    b3={'name':'NUM','kind':'BM','tat':'12500'}\n"
+                 "    bo=lambda b:{'name':b['name'],'kind':b['kind'],'value':b.get('tat') or 0,'has_data':bool(b.get('data'))}\n"
+                 "    spec={'title':'multi cmp','cases':[{'id':'CASE-A','name':'tA'},{'id':'CASE-B','name':'tB'}],"
+                 "'metrics':[{'metric':'요약 표','items':['TAT'],'item_stats':{'TAT':['mean']},'baselines':['BM-1','NUM'],'baseline_objs':[bo(b1),bo(b3)]},{'metric':'TAT'},"
+                 "{'metric':'Degradation'},{'metric':'Degradation','chart':'bar_group','baselines':['BM-1','VM-B']},{'metric':'Degradation','chart':'table','baselines':['NUM']}],"
+                 "'baselines':[bo(b1),bo(b2),bo(b3)],'word':True,'html':False}\n"
+                 "    rec=run_csv('samples/sample_cases.csv','samples/sample_data',out_dir=os.path.join(base,'o'),log=lambda m:None,workers=1,only=['CASE-A','CASE-B'],make_html=True,"
+                 "case_baselines={'CASE-A':[dict(b1,value=0),dict(b2,value=13800),dict(b3,value=12500)],'CASE-B':dict(b2,value=13800)},baselines=[b1,b2,b3],compare=spec)\n"
+                 "    D=lambda n:docx.Document(os.path.join(base,'o',n))\n"
+                 "    T=lambda n:[[[c.text for c in r.cells] for r in t.rows] for t in D(n).tables]\n"
+                 "    ta=T('CASE-A.docx'); tb=T('CASE-B.docx'); tc=T('multi cmp.docx'); pc=[p.text for p in D('multi cmp.docx').paragraphs]\n"
+                 "    summ=next(t for t in ta if t[0][0]=='항목' and t[0][1]!='값'); deg=next(t for t in ta if t[0][0]=='VM' and any('Degradation' in h for h in t[0]))\n"
+                 "    degb=next(t for t in tb if t[0][0]=='VM' and any('Degradation' in h for h in t[0])); info=next(t for t in tb if t[0]==['항목','값'])\n"
+                 "    cs=next(t for t in tc if any('TAT (s) Degradation' in h for h in t[0])); ct=next(t for t in tc if t[0]==['케이스','설명','VM','TAT (s)'])\n"
+                 "    dt_=next(t for t in tc if t[0][:3]==['케이스','VM','TAT (s)'] and len(t[0])==4)\n"
+                 "    h=open([o for o in rec['outputs'] if o.endswith('.html')][0],encoding='utf-8').read()\n"
+                 "    m=re.search(r'\"tatBases\":\\s*\\{\"CASE-A\":\\s*\\[(.*?)\\]',h)\n"
+                 "    pics=sorted(os.listdir(os.path.join(base,'o','charts','_compare_multi_cmp')))\n"
+                 "    print(json.dumps({'a_rows':[r[0] for r in summ if r[0].startswith('Degradation')],'a_deg':deg[:2],'b_deg':degb[0],"
+                 "'b_run':[r for r in info if r[0].startswith('실행')],"
+                 "'cmp_head':[x for x in cs[0] if 'Degradation' in x],'cmp_tat_rows':len(ct)-1,'first':tc[0][0][-1:]+tc[0][1][-1:]+tc[0][2][-1:],"
+                 "'deg_table':dt_[:2],'pics':pics,'pct':any('막대 위 %' in x for x in pc),'html_n':len(re.findall(r'\"name\"',m.group(1))) if m else 0,"
+                 "'html_pct':'degs(c.m.tat, b) + (c.bs.length' in h}))\n")
+        r8 = subprocess.run([sys.executable, '-c', code8, os.path.join(tmp, 'mb')], cwd=ROOT, env=env,
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        res = json.loads(r8.stdout.strip().splitlines()[-1]) if r8.returncode == 0 and r8.stdout.strip() else {}
+        check('기준선 여러 개: 케이스 문서 TAT 요약에 기준선마다 Degradation 행',
+              res.get('a_rows') == ['Degradation (%) · 기준선 BM-1', 'Degradation (%) · 기준선 VM-B', 'Degradation (%) · 기준선 NUM'], str(res) + r8.stderr[-400:])
+        check('기준선 여러 개: 케이스 문서 Degradation 표는 VM 한 행에 기준선마다 열, 기준선 하나면 이전과 같은 표',
+              res.get('a_deg') == [['VM', 'TAT (s)', 'Degradation (%) · 기준선 BM-1', 'Degradation (%) · 기준선 VM-B', 'Degradation (%) · 기준선 NUM'],
+                                   ['esx01-vm01', '14,352.00', '+18.64', '+4.00', '+14.82']]
+              and res.get('b_deg') == ['VM', 'TAT (s)', '기준선', '구분', '기준선 TAT (s)', 'Degradation (%)'], str(res.get('a_deg')) + str(res.get('b_deg')))
+        check('실행 시간: 케이스 문서와 비교 대상 표에 TAT 평균 (종료 − 시작 값이 아님)',
+              res.get('b_run') == [['실행 시간 (TAT)', '13,264.10 s (TAT 측정 잡의 잡 elapsed 평균, VM 2대 평균)']]
+              and res.get('first') == ['TAT (s)', '14,352.00', '13,264.10'], str(res.get('b_run')) + str(res.get('first')))
+        check('비교 리포트: TAT 항목에는 Degradation 을 넣지 않음 (표 · 막대 위 글)', res.get('cmp_tat_rows') == 3 and res.get('pct') is False, str(res))
+        check('비교 리포트: Degradation 항목 (기준선마다 그래프 1장, 한 장에 나란히, 표), 고른 기준선만',
+              res.get('pics') == ['02.png', '03.png', '03_2.png', '03_3.png', '04.png']
+              and res.get('deg_table') == [['케이스', 'VM', 'TAT (s)', 'Degradation (%) · 기준선 NUM'], ['tA', 'esx01-vm01', '14,352.00', '+14.82']], str(res))
+        check('비교 리포트: 요약 표는 기준선마다 Degradation 열',
+              res.get('cmp_head') == ['TAT (s) Degradation (%) · 기준선 BM-1', 'TAT (s) Degradation (%) · 기준선 NUM'], str(res.get('cmp_head')))
+        check('HTML: 케이스의 기준선 목록, 막대 위에 Degradation 을 적지 않음', res.get('html_n') == 3 and res.get('html_pct') is False, str(res))
+        # BM: TAT 로그의 시각 형식 · Hostname 열 이름 · 도메인 이름, 케이스 실패 시 건너뛰고 계속
+        code9 = ("import json,sys,os\n"
+                 "import pandas as pd\n"
+                 "from perfreport.build import run_csv\n"
+                 "if __name__=='__main__':\n"
+                 "    base=sys.argv[1]; d=os.path.join(base,'data'); os.makedirs(d)\n"
+                 "    t0=pd.Timestamp('2026-01-05 10:00:00'); F='%Y-%m-%dT%H-%M-%S'\n"
+                 "    pd.DataFrame([{'Hostname':'bm01','Job_code':'bench_sim','job_info':f'bench_sim_{j}_of_4','PSStartTime':(t0+pd.Timedelta(seconds=j)).strftime(F),"
+                 "'PSEndTime':(t0+pd.Timedelta(seconds=12000+40*j)).strftime(F),'Job_elapse':12000+39*j} for j in range(1,5)]).to_csv(os.path.join(d,'bm_tat.csv'),index=False)\n"
+                 "    cs=os.path.join(base,'cases.csv'); open(cs,'w',encoding='utf-8-sig').write('케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM\\n"
+                 "BM-1,ok,bm01.corp.local,2026-01-05 10:00:00,,bm01.corp.local\\nBM-X,no data,bm77,2026-01-05 10:00:00,,\\n')\n"
+                 "    asked=[]; L=[]\n"
+                 "    rec=run_csv(cs,d,out_dir=os.path.join(base,'out'),log=L.append,workers=1,on_case_error=lambda c,m:(asked.append([c,m]) or True))\n"
+                 "    stop=''\n"
+                 "    try:\n"
+                 "        run_csv(cs,d,out_dir=os.path.join(base,'out2'),log=lambda m:None,workers=1,on_case_error=lambda c,m:False)\n"
+                 "    except SystemExit as e:\n"
+                 "        stop=str(e)\n"
+                 "    print(json.dumps({'outs':sorted(os.path.basename(o) for o in rec['outputs']),'asked':[a[0] for a in asked],'hint':'TAT 로그에서 읽은 hostname: bm01' in asked[0][1] if asked else False,"
+                 "'skipped':[x[0] for x in rec['skipped']],'stop':stop[:5]}))\n")
+        r9 = subprocess.run([sys.executable, '-c', code9, os.path.join(tmp, 'skip')], cwd=ROOT, env=env,
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        res = json.loads(r9.stdout.strip().splitlines()[-1]) if r9.returncode == 0 and r9.stdout.strip() else {}
+        check('BM: TAT 로그의 T 구분 시각 형식 · Hostname 열 이름 · VM 열의 도메인 이름으로도 생성', 'BM-1.docx' in (res.get('outs') or []), str(res) + r9.stderr[-400:])
+        check('케이스 실패: 건너뛰기를 고르면 그 케이스만 빼고 생성, 오류 글에 로그의 hostname',
+              res.get('asked') == ['BM-X'] and res.get('skipped') == ['BM-X'] and res.get('hint') and 'BM-X.docx' not in (res.get('outs') or []), str(res))
+        check('케이스 실패: 중단을 고르면 생성 중단', res.get('stop') == 'BM-X:', str(res.get('stop')))
         unit_checks(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

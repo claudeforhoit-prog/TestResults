@@ -283,12 +283,27 @@ def job_hosts(c, tat_jobs, phase_jobs):
         n = str(h or '').strip().lower().split('.')[0]
         if not n:
             continue
-        if pats:
-            if any(fnmatch.fnmatchcase(n, p) or p == n for p in pats):
+        if pats:                                   # VM 열에 도메인까지 적었으면(bm01.corp.local) 짧은 이름(bm01)으로도 맞춘다
+            if any(fnmatch.fnmatchcase(n, p) or p == n or p.split('.')[0] == n for p in pats):
                 hosts.add(n)
-        elif ingest.named_after_host(n, c.get('host') or ''):
-            hosts.add(n)
+        elif any(ingest.named_after_host(n, h.strip()) for h in re.split(r'[;,]', c.get('host') or '') if h.strip()):
+            hosts.add(n)                           # 호스트 이름 칸에 서버 여러 대를 ; 로 적은 경우(BM)도 서버마다 맞춘다
     return sorted(hosts)
+
+
+def job_hint(c, tat_jobs, phase_jobs):
+    """케이스에 맞는 잡 기록을 찾지 못했을 때 오류 글에 붙이는 설명: TAT 로그 · phase 로그에서 실제로 읽은 hostname 과
+    케이스 잡 시작 시각에 가장 가까운 잡 시작 시각. 어느 값이 케이스 정보와 맞지 않는지 바로 보이게 한다."""
+    out = []
+    for kind, js in (('TAT 로그', tat_jobs or []), ('phase 로그', phase_jobs or [])):
+        if not js:
+            continue
+        hs = sorted({str(j.get('host') or '').strip() or '(빈 값)' for j in js})
+        st = [j['start'] for j in js if j.get('start') is not None]
+        near = min(st, key=lambda t: abs((t - pd.Timestamp(c['start'])).total_seconds())) if st else None
+        out.append(f'{kind}에서 읽은 hostname: {", ".join(hs[:8])}{" 외" if len(hs) > 8 else ""}'
+                   + (f', 케이스 잡 시작({pd.Timestamp(c["start"]):%Y-%m-%d %H:%M:%S})에 가장 가까운 잡 시작 {near:%Y-%m-%d %H:%M:%S}' if near is not None else ''))
+    return (' [' + ' / '.join(out) + '. 케이스 정보의 호스트 이름 · VM 은 이 hostname 과 같아야 하고, 잡 시작 시각은 10분 안으로 맞아야 한다]') if out else ''
 
 
 def list_metrics(cases_csv, data_dir, log=print, analysis=None, to_gb=False, to_gbps=False):
@@ -303,7 +318,8 @@ def list_metrics(cases_csv, data_dir, log=print, analysis=None, to_gb=False, to_
         for s in srcs:
             if _file_matches(index[s['path']], probe):
                 names += index[s['path']].get('metrics', [])
-    names = units.rename_names(units.thp_names(dict.fromkeys(names)), to_gb, to_gbps)
+    names = units.calc_names(units.thp_names(dict.fromkeys(names)), units.load_calc(_resolve(units.CALC_FILE, APP_DIR)))
+    names = units.rename_names(names, to_gb, to_gbps)
     if analysis:
         ana = yaml.safe_load(open(_resolve(analysis, APP_DIR), encoding='utf-8'))
         want = ana.get('metrics', 'all')
@@ -354,7 +370,7 @@ def default_workers():
 def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analysis=None, log=print,
             split_dir=None, report=True, margin_s=None, roles=None, include_unassigned=True,
             palette=None, chart_width_cm=None, workers=None, selection=None, to_gb=False, to_gbps=False,
-            tat_baseline=None, tat_baseline_note='', end_ref_vms='', only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None,
+            tat_baseline=None, tat_baseline_note='', end_ref_vms='', on_case_error=None, only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None, case_ends=None,
             make_docs=True, make_html=True, compare=None, prior_dirs=None, case_refs=None, write_summary=True,
             baselines=None, summary_only=False):
     """케이스 정보 CSV + 데이터 폴더 방식. 데이터 폴더의 모든 파일을 읽어 케이스마다 호스트·잡 실행 구간으로 잘라 쓴다.
@@ -366,6 +382,7 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
     tat_baseline · tat_baseline_note: TAT 비교 기준값(초)과 그 설명. 주면 문서 · HTML 에 Degradation을 적는다.
     end_ref_vms: 종료 시각을 비운 케이스에서 종료를 판단할 VM 이름 · 패턴(; 로 구분). 케이스 정보의 '종료 기준 VM' 열이 있으면 그 값이 먼저다.
     only: 리포트를 만들 케이스 이름 목록(없으면 전부). case_desc: {케이스명: 설명} 으로 설명을 바꾼다.
+    case_ends: {케이스명: 잡 종료 시각 글} 화면에서 적은 종료 시각. 빈 값이면 파일 값 · 자동 감지를 쓴다.
     case_vms: {케이스명: VM 이름 필터} 케이스마다 리포트에 넣을 VM (예: 'vm01,vm02', vm_filter_patterns). 빈 값은 호스트의 VM 전부.
               이 값이 있는 케이스는 케이스 정보 파일의 VM 열 대신 이 값을 쓴다. vm_filter: VM 열이 빈 케이스에 쓰는 기본 필터.
     make_docs: 케이스 리포트(케이스마다 docx)를 만들지. make_html: 케이스 리포트의 HTML 을 만들지.
@@ -376,11 +393,13 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
     prior_dirs: 이전 결과 폴더 목록(요약 파일을 찾는 곳, 화면 목록용. 실제로는 id 의 경로를 읽는다).
     case_refs: {케이스명: 비교 기준 케이스} 케이스 리포트마다의 비교 기준. 값은 이번 케이스 정보 파일의 케이스명 또는 'prior:<경로>'.
     write_summary: 결과 폴더의 case_summary 에 케이스 요약 파일을 남길지(기본 남김).
-    case_baselines: {케이스명: 기준선} 케이스마다의 TAT 기준선. 기준선 = {'name', 'kind'(BM · VM), 'value'(초), 'cond', 'note'}.
+    case_baselines: {케이스명: 기준선 또는 기준선 목록} 케이스마다의 TAT 기준선(여러 개면 기준선마다 Degradation 을 적는다). 기준선 = {'name', 'kind'(BM · VM), 'value'(초), 'cond', 'note'}.
                     없는 케이스는 tat_baseline 을 쓴다. 기준선에 대표 케이스(data · host · start · end · vms, basedata.py)가 있으면
                     그 요약을 만들어 TAT(적은 값이 없을 때) · phase · 지표 비교에 쓴다.
     baselines: 등록한 기준선 전부(목록). 비교 리포트 케이스 · 비교 기준 케이스의 'baseline:<이름>' 을 이 목록에서 찾는다.
-    summary_only: 문서 · HTML 없이 케이스 요약만 남긴다 (기준선 대표 케이스 계산용)."""
+    summary_only: 문서 · HTML 없이 케이스 요약만 남긴다 (기준선 대표 케이스 계산용).
+    on_case_error: 케이스 하나가 실패했을 때(데이터 없음 · 종료 시각 감지 실패 등) 부르는 함수 (케이스명, 오류 글) → True 면 그 케이스를
+                   건너뛰고 나머지를 계속 만든다, False 면 중단. 주지 않으면 이전처럼 첫 실패에서 중단한다."""
     from . import __version__
     log(f'[판] 성능 리포트 생성기 v{__version__}')
     phase_files, tat_files, unknown_files = [], [], []
@@ -393,12 +412,28 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
             c['vms'] = vm_filter_patterns(case_vms[c['id']])
         elif vm_filter and not c.get('vms'):
             c['vms'] = vm_filter_patterns(vm_filter)
+        if case_ends and str(case_ends.get(c['id']) or '').strip():      # 화면에서 적은 잡 종료 시각 (파일 값 · 자동 감지보다 먼저)
+            try:
+                e = pd.Timestamp(str(case_ends[c['id']]).strip())
+            except (ValueError, TypeError):
+                raise SystemExit(f'{c["id"]}: 화면에서 적은 잡 종료 시각을 읽지 못함 ({case_ends[c["id"]]}). 예: 2026-01-05 14:00:00')
+            if e <= c['start']:
+                raise SystemExit(f'{c["id"]}: 화면에서 적은 잡 종료 시각({e})이 잡 시작 시각({c["start"]})보다 앞섬')
+            c['end'], c['end_auto'] = e, False
     all_cases = cases            # 종료 시각 감지는 만들지 않는 케이스의 시작 시각도 경계로 쓴다
     priors = {}
     base_info = {}               # 기준선 이름 → 대표 케이스 요약 (basedata.ensure)
     reg = {str(b.get('name')): b for b in (baselines or []) if isinstance(b, dict) and b.get('name')}
-    for b in (case_baselines or {}).values():
-        if b and b.get('name'):
+    def _blist(v):               # 케이스의 기준선: 하나(dict) 또는 여러 개(목록). 같은 이름은 한 번만
+        out, seen = [], set()
+        for b in (v if isinstance(v, (list, tuple)) else [v]):
+            if isinstance(b, dict) and b.get('name') and str(b['name']) not in seen:
+                seen.add(str(b['name']))
+                out.append(b)
+        return out
+    case_baselines = {k: _blist(v) for k, v in (case_baselines or {}).items()}
+    for bs in case_baselines.values():
+        for b in bs:
             reg.setdefault(str(b['name']), b)
 
     def base_of(name):
@@ -431,16 +466,21 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
         compare['cases'] = cc
         if compare.get('phase_case') and basedata.is_baseline(compare['phase_case']):
             compare['phase_case'] = base_key(compare['phase_case'])
-        bl = compare.get('baseline')
-        if isinstance(bl, dict) and bl.get('name') and not basedata.typed_tat(bl) and str(bl['name']) in reg:
-            v, src = basedata.resolve_tat(reg[str(bl['name'])], base_of(bl['name']))
-            compare['baseline'] = dict(bl, value=v, src=src) if v else None
+        def fill(bl):            # 적은 TAT 가 없는 기준선은 대표 케이스의 TAT 로 채운다. 값을 못 구하면 None
+            if isinstance(bl, dict) and bl.get('name') and not basedata.typed_tat(bl) and str(bl['name']) in reg:
+                v, src = basedata.resolve_tat(reg[str(bl['name'])], base_of(bl['name']))
+                return dict(bl, value=v, src=src) if v else None
+            return bl
+        # 리포트 기준선: 여러 개(baselines). 이전 판의 양식은 하나(baseline)만 있다
+        bls = compare.get('baselines') if compare.get('baselines') is not None else [compare.get('baseline')]
+        bls = [x for x in (fill(b) for b in bls if b) if x]
+        compare['baselines'], compare['baseline'] = bls, (bls[0] if bls else None)
         ms = []
         for x in compare.get('metrics') or []:
-            bo = x.get('baseline_obj')
-            if isinstance(bo, dict) and bo.get('name') and not basedata.typed_tat(bo) and str(bo['name']) in reg:
-                v, src = basedata.resolve_tat(reg[str(bo['name'])], base_of(bo['name']))
-                x = dict(x, baseline_obj=dict(bo, value=v or 0, src=src))
+            bos = x.get('baseline_objs') if x.get('baseline_objs') is not None else [x.get('baseline_obj')]
+            bos = [y for y in (fill(b) for b in bos if b) if y]
+            if bos or x.get('baseline_obj') or x.get('baseline_objs'):
+                x = dict(x, baseline_objs=bos, baseline_obj=bos[0] if bos else None)
             ms.append(x)
         compare['metrics'] = ms
     if case_refs:
@@ -487,61 +527,129 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
     margin_s = runwin.MARGIN_S if margin_s is None else margin_s
     tat_jobs = jobs_mod.read_all(tat_files) if tat_files else []
     phase_jobs = phase_mod.read_all(phase_files) if phase_files else []
+    skipped = []                 # 건너뛴 케이스 [(케이스명, 이유)]
+
+    def case_failed(c, e):
+        """케이스 하나의 실패: on_case_error 가 계속(True)을 고르면 건너뛴 목록에 넣고, 아니면 그대로 중단한다."""
+        msg = str(e)
+        if on_case_error is None or not on_case_error(c['id'], msg):
+            raise SystemExit(msg)
+        skipped.append((c['id'], msg))
+        c['_skip'] = True
+        log(f'[건너뜀] {msg}')
+
+    def drop_skipped():
+        """건너뛴 케이스를 만들 목록 · 비교 리포트 · 비교 기준에서 뺀다."""
+        nonlocal cases, doc_ids, compare, case_refs
+        gone = {c['id'] for c in cases if c.get('_skip')}
+        if not gone:
+            return
+        cases = [c for c in cases if not c.get('_skip')]
+        if not cases:
+            raise SystemExit('만들 케이스가 없음: 모든 케이스를 건너뜀. ' + ' / '.join(m for _, m in skipped))
+        doc_ids = [i for i in doc_ids if i not in gone]
+        if case_refs:
+            for k, r in list(case_refs.items()):
+                if k in gone or r in gone:
+                    if k not in gone:
+                        log(f'[건너뜀] {k}: 비교 기준 케이스 {r} 를 건너뛰어 비교 기준 없이 만든다')
+                    case_refs.pop(k)
+        if compare:
+            left = [x for x in compare.get('cases') or [] if x['id'] not in gone]
+            if len(left) < len(compare.get('cases') or []):
+                if len(left) < 2:
+                    log(f'[건너뜀] 비교 리포트: 건너뛴 케이스를 빼면 비교할 케이스가 {len(left)}건이라 만들지 않는다')
+                    compare = None
+                else:
+                    log('[건너뜀] 비교 리포트: 건너뛴 케이스 ' + ', '.join(sorted(gone & {x["id"] for x in compare["cases"]})) + ' 를 빼고 만든다')
+                    compare = dict(compare, cases=left)
+                    if compare.get('phase_case') in gone:
+                        compare['phase_case'], compare['phase_bg'] = '', False
+
     for c in cases:
-        c['margin_s'] = margin_s
-        if c.get('end_auto'):    # 종료 시각 자동 감지: 잡 시작 후 72시간 또는 같은 호스트 다음 케이스 시작 전까지에서 찾는다
-            nxt = [o['start'] for o in all_cases if o is not c and o.get('host') == c.get('host') and o['start'] > c['start']]
-            c['end'] = min([c['start'] + pd.Timedelta(hours=runwin.AUTO_MAX_H)] + nxt)
-            probe = dict(c, margin_s=0)
-            probe['sources'] = [dict(s) for s in srcs if _file_matches(index[s['path']], probe)]
-            jh = job_hosts(c, tat_jobs, phase_jobs)
-            if not probe['sources'] and not (tat_jobs and jh):
-                raise SystemExit(f'{c["id"]}: 잡 종료 시각 칸에 종료 시각을 입력하십시오. '
-                                 f'종료 시각은 TAT 로그나 CPU 사용률 지표로 찾는데, 이 케이스의 호스트 · VM 에 맞는 TAT 로그와 지표 데이터 파일이 없음'
-                                 + (' (phase 로그는 종료 시각 판정에 쓰지 않음)' if phase_jobs else ''))
-            pdf = ingest.load_case(probe, profiles)[0] if probe['sources'] else empty_frame()
-            refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
-            end, why, vm_ends, tat_vms = runwin.detect_end(pdf, c['start'], refs=refs, tat_jobs=tat_jobs, hosts=jh)
-            if end is None:
-                raise SystemExit(f'{c["id"]}: 종료 시각 자동 감지 실패 ({why}). 케이스 정보에 잡 종료 시각을 적는다.')
-            c['end'], c['end_reason'], c['vm_ends'] = end, why, vm_ends
-            if tat_vms:
-                c['tat_vms'] = tat_vms
-            log(f'[종료 감지] {c["id"]}: {end} ({why})')
-            if len(vm_ends) > 1:
-                log(f'[종료 감지] {c["id"]}: VM 별 종료 ' + ' · '.join(f'{k} {v}' for k, v in vm_ends.items()))
-        elif tat_jobs:                         # 종료 시각을 적은 케이스: 종료 기준 VM 을 정했으면 그 VM 만 TAT 측정 잡 대상
-            refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
-            if refs:
-                hs = sorted({j['host'].lower().split('.')[0] for j in tat_jobs if runwin.ref_match(j['host'], refs)})
-                if hs:
-                    c['tat_vms'] = hs
-        c['sources'] = [dict(s) for s in srcs if _file_matches(index[s['path']], c)]
-        log(f'[선택] {c["id"]}: 데이터 파일 {len(c["sources"])}/{len(srcs)}개')
-        if not c['sources'] and job_hosts(c, tat_jobs, phase_jobs):      # 지표 없이 잡 결과만 있는 케이스(BM 등)
-            c['job_only'] = True
-            log(f'[선택] {c["id"]}: 지표 데이터 없음 · 잡 TAT 원장 · phase 소요 시간 CSV 만으로 만든다 (호스트 {", ".join(job_hosts(c, tat_jobs, phase_jobs))})')
-        elif not c['sources']:
-            raise SystemExit(f'{c["id"]}: 데이터 없음: 호스트 이름({c.get("host", "-")})'
-                             + (f'·VM({c["vms"]})' if c.get('vms') else '')
-                             + f'과 실행 구간({c["start"]} ~ {c["end"]})에 해당하는 데이터 파일이 없다.')
+        try:
+            c['margin_s'] = margin_s
+            if c.get('end_auto'):    # 종료 시각 자동 감지: 잡 시작 후 72시간 또는 같은 호스트 다음 케이스 시작 전까지에서 찾는다
+                nxt = [o['start'] for o in all_cases if o is not c and o.get('host') == c.get('host') and o['start'] > c['start']]
+                c['end'] = min([c['start'] + pd.Timedelta(hours=runwin.AUTO_MAX_H)] + nxt)
+                probe = dict(c, margin_s=0)
+                probe['sources'] = [dict(s) for s in srcs if _file_matches(index[s['path']], probe)]
+                jh = job_hosts(c, tat_jobs, phase_jobs)
+                if not probe['sources'] and not (tat_jobs and jh):
+                    raise SystemExit(f'{c["id"]}: 잡 종료 시각 칸에 종료 시각을 입력하십시오. '
+                                     f'종료 시각은 TAT 로그나 CPU 사용률 지표로 찾는데, 이 케이스의 호스트 · VM 에 맞는 TAT 로그와 지표 데이터 파일이 없음'
+                                         + (' (phase 로그는 종료 시각 판정에 쓰지 않음)' if phase_jobs else '') + job_hint(c, tat_jobs, None))
+                pdf = ingest.load_case(probe, profiles)[0] if probe['sources'] else empty_frame()
+                refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
+                end, why, vm_ends, tat_vms = runwin.detect_end(pdf, c['start'], refs=refs, tat_jobs=tat_jobs, hosts=jh, until=c['end'])
+                if end is None:
+                    raise SystemExit(f'{c["id"]}: 종료 시각 자동 감지 실패 ({why}). 케이스 정보에 잡 종료 시각을 적는다.'
+                                     + (job_hint(c, tat_jobs, phase_jobs) if not probe['sources'] else ''))
+                c['end'], c['end_reason'], c['vm_ends'] = end, why, vm_ends
+                if tat_vms:
+                    c['tat_vms'] = tat_vms
+                log(f'[종료 감지] {c["id"]}: {end} ({why})')
+                if len(vm_ends) > 1:
+                    log(f'[종료 감지] {c["id"]}: VM 별 종료 ' + ' · '.join(f'{k} {v}' for k, v in vm_ends.items()))
+            elif tat_jobs:                         # 종료 시각을 적은 케이스: 종료 기준 VM 을 정했으면 그 VM 만 TAT 측정 잡 대상
+                refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
+                if refs:
+                    hs = sorted({j['host'].lower().split('.')[0] for j in tat_jobs if runwin.ref_match(j['host'], refs)})
+                    if hs:
+                        c['tat_vms'] = hs
+            c['sources'] = [dict(s) for s in srcs if _file_matches(index[s['path']], c)]
+            log(f'[선택] {c["id"]}: 데이터 파일 {len(c["sources"])}/{len(srcs)}개')
+            if not c['sources'] and job_hosts(c, tat_jobs, phase_jobs):      # 지표 없이 잡 결과만 있는 케이스(BM 등)
+                c['job_only'] = True
+                log(f'[선택] {c["id"]}: 지표 데이터 없음 · 잡 TAT 원장 · phase 소요 시간 CSV 만으로 만든다 (호스트 {", ".join(job_hosts(c, tat_jobs, phase_jobs))})')
+            elif not c['sources']:
+                raise SystemExit(f'{c["id"]}: 데이터 없음: 호스트 이름({c.get("host", "-")})'
+                                 + (f'·VM({c["vms"]})' if c.get('vms') else '')
+                                 + f'과 실행 구간({c["start"]} ~ {c["end"]})에 해당하는 데이터 파일이 없다.' + job_hint(c, tat_jobs, phase_jobs))
+        except SystemExit as e:
+            case_failed(c, e)
+    drop_skipped()
     checks = {}
     for c in cases:              # 수집 끊김 점검 (실행 구간 안): 리포트 · TC 정리 모두 실행
         c['_loaded'] = (_load(c, profiles) if not c.get('job_only')         # 리포트 생성에서 다시 쓴다 (같은 케이스를 두 번 읽지 않는다)
                         else (empty_frame(), c['start'], c['end']))
         cdf = c['_loaded'][0]
+        if cdf.empty and not c.get('job_only'):
+            try:
+                raise SystemExit(f'{c["id"]}: 데이터 없음: 호스트 이름({c.get("host", "-")})'
+                                 + (f'·VM({c["vms"]})' if c.get('vms') else '')
+                                 + f'과 실행 구간({c["start"]} ~ {c["end"]})에 해당하는 기록이 데이터 파일에 없다. '
+                                 'VM 이름이 호스트 이름으로 시작하지 않으면 케이스 정보 CSV 의 VM 열에 VM 이름이나 패턴(예: app-*;db01)을 적는다.')
+            except SystemExit as e:
+                case_failed(c, e)
+                continue
         c['_entities'] = sorted(set(cdf['entity'].astype(str)) | set(job_hosts(c, tat_jobs, phase_jobs) if c.get('job_only') else []))   # phase 잡 · TAT 잡 연결용
         c['collection_issues'], checks[c['id']] = (([], f'[수집 점검 {dt.date.today()}] 지표 데이터 없음 (잡 TAT 원장 · phase 소요 시간 CSV 만)')
                                                    if c.get('job_only') else runwin.check_collection(cdf, c))
         c['collection_check'] = checks[c['id']]
         log(f'[수집 점검] {c["id"]}: ' + checks[c['id']].replace('\n', ' / '))
+        ents = c['_entities']                  # 인식 결과: 호스트 자신(BM · ESX)의 기록인지 VM 기록인지, 종료 시각 출처
+        hn = str(c.get('host') or '').lower().split('.')[0]
+        own = [e for e in ents if str(e).lower().split('.')[0] == hn]
+        mets = sorted(set(cdf['metric'])) if not cdf.empty else []
+        kind = ('BM (잡 기록만)' if c.get('job_only') else 'BM · 호스트 자신 기록만' if own and len(own) == len(ents)
+                else f'호스트 기록 {len(own)} · VM {len(ents) - len(own)}' if own else f'VM {len(ents)}')
+        src = ('자동: ' + str(c.get('end_reason', '')).split(' · ')[0][:60]) if c.get('end_auto') else '입력값'
+        log(f'[인식] {c["id"]}: {kind} · 대상 {", ".join(map(str, ents[:6]))}{" 외" if len(ents) > 6 else ""} · '
+            f'지표 {len(mets)}개 · CPU 지표 {"있음" if runwin.cpu_metric(cdf) else "없음"} · 종료 {c["end"]:%Y-%m-%d %H:%M:%S} ({src})')
+    drop_skipped()
     if phase_files:              # phase 소요 시간: 잡 시작 시각(과 Hostname)으로 케이스에 연결
         phase_mod.assign(cases, phase_jobs, log)
     if tat_jobs:                 # 잡 TAT 원장: TAT 측정 잡 · 동시 실행 잡을 기록 내용으로 구분해 케이스에 연결
         jobs_mod.assign(cases, tat_jobs, log)
     for c in cases:
         if c.get('job_only') and not c.get('jobs') and not c.get('phase'):
-            raise SystemExit(f'{c["id"]}: 데이터 없음: 지표 데이터 파일이 없고, 잡 TAT 원장 · phase 소요 시간 CSV 에도 이 케이스의 실행 구간에 맞는 잡이 없다.')
+            try:
+                raise SystemExit(f'{c["id"]}: 데이터 없음: 지표 데이터 파일이 없고, 잡 TAT 원장 · phase 소요 시간 CSV 에도 이 케이스의 실행 구간에 맞는 잡이 없다.'
+                                 + job_hint(c, tat_jobs, phase_jobs))
+            except SystemExit as e:
+                case_failed(c, e)
+    drop_skipped()
     if split_dir:                # TC 별 정리: 원본에서 이 TC 의 VM · 구간(앞뒤 여유 포함) 행만 잘라 종류별 이름으로 저장
         for c in cases:
             runwin.split_case(c, c['sources'], profiles, set(c['_loaded'][0]['entity']), split_dir, data_dir if isinstance(data_dir, str) and os.path.isdir(data_dir) else None, log,
@@ -551,15 +659,13 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
                 'windows': {c['id']: [str(c['start']), str(c['end']), bool(c.get('end_auto'))] for c in cases}}
     name = os.path.splitext(os.path.basename(cases_csv))[0]
     for c in cases:              # 케이스마다의 TAT 기준선: 적은 값, 없으면 기준선 대표 케이스의 TAT
-        b = (case_baselines or {}).get(c['id'])
-        if not b or not b.get('name'):
-            continue
-        info = base_of(b['name']) if basedata.has_data(reg.get(str(b['name'])) or b) else None
-        v, src = basedata.resolve_tat(b, info)
-        if v:
-            c['tat_base'] = dict(b, value=float(v), src=src)
-        if info:
-            c['_base'] = {'name': str(b['name']), 'sm': info['sm'], 'tat': info['tat']}
+        for b in case_baselines.get(c['id']) or []:      # 기준선 여러 개: 고른 순서대로
+            info = base_of(b['name']) if basedata.has_data(reg.get(str(b['name'])) or b) else None
+            v, src = basedata.resolve_tat(b, info)
+            if v:
+                c.setdefault('tat_bases', []).append(dict(b, value=float(v), src=src))
+            if info:
+                c.setdefault('_bases', []).append({'name': str(b['name']), 'sm': info['sm'], 'tat': info['tat']})
     job = {'name': name, 'title': title,       # 비우면 HTML 마다 그 그룹의 케이스 이름으로 만든다
            'cases': cases, 'baseline': baseline or cases[0]['id'],
            'analysis': analysis or 'profiles/analysis/default.yaml',
@@ -568,6 +674,7 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
            'selection': sel, 'to_gb': bool(to_gb), 'to_gbps': bool(to_gbps),
            'doc_cases': [] if summary_only else doc_ids, 'make_html': bool(make_html) and not summary_only, 'compare': compare,
            'priors': priors, 'base_keys': [i['key'] for i in base_info.values() if i], 'case_refs': {k: v for k, v in (case_refs or {}).items() if v and k != v}, 'write_summary': write_summary,
+           'skipped': skipped,
            'tat_base': ({'value': float(tat_baseline), 'note': (tat_baseline_note or '').strip(), 'name': (tat_baseline_note or '').strip() or '기준선'}
                         if tat_baseline not in (None, '') and float(tat_baseline) > 0 else None),
            'output': out_dir or os.path.join(os.path.dirname(os.path.abspath(cases_csv)), 'out_' + name)}
@@ -577,9 +684,8 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
 def _html_baselines(cases, gmetrics):
     """HTML '차이 기준' 목록에 넣을 기준선: 이 HTML 케이스들이 고른 기준선의 대표 케이스 지표 평균 (HTML 의 지표 이름으로 맞춤)."""
     out, seen = [], set()
-    for c in cases:
-        b = c.get('_base')
-        if not b or b['name'] in seen:
+    for b in [b for c in cases for b in c.get('_bases') or []]:
+        if b['name'] in seen:
             continue
         seen.add(b['name'])
         rows = [r for r in (b['sm'].get('stats') or []) if r.get('mean') == r.get('mean')]
@@ -639,7 +745,7 @@ def _build_docs(cases, meta, df, outdir, date, log, roles, include_unassigned, p
                                       df[df['case'] == c['id']], os.path.join(outdir, 'charts', _safe(c['id'])), date, log,
                                       roles=roles, include_unassigned=include_unassigned,
                                       palette=pal, chart_width_cm=width_cm, pool=pool, phase=c.get('phase'),
-                                      jobs=c.get('jobs'), tat_base=c.get('tat_base') or tat_base, ref=c.get('_ref'), base=c.get('_base'))
+                                      jobs=c.get('jobs'), tat_base=c.get('tat_bases') or tat_base, ref=c.get('_ref'), base=c.get('_bases'))
         out.append((dpath, k, text))
         log(f'[문서] {c["id"]}: 그래프 {k}장')
     return out
@@ -686,11 +792,14 @@ def run_job(job, base, log=print):
                             'file': os.path.basename(s['path']), 'n': n})
     df = pd.concat(frames, ignore_index=True) if frames else empty_frame()
 
-    # 계산 지표(THP Coverage)와 단위 변환(선택): 문서 · HTML 모두 이 표를 쓴다
+    # 계산 지표(THP Coverage, 정의 파일의 지표)와 단위 변환(선택): 문서 · HTML 모두 이 표를 쓴다
     n0 = df['metric'].nunique()
     df = units.derive_thp(df)
     if df['metric'].nunique() > n0:
         log(f'[계산 지표] {units.THP_COVERAGE} = AnonHugePages ÷ AnonPages × 100')
+    df, made = units.derive_calc(df, units.load_calc(_resolve(units.CALC_FILE, APP_DIR)))      # 정의 파일의 계산 지표 (PTI 등)
+    for name, expr in made:
+        log(f'[계산 지표] {name} = {expr}')
     df, renamed = units.convert(df, job.get('to_gb'), job.get('to_gbps'))
     if renamed:
         log(f'[단위] {len(renamed)}개 지표 변환: ' + ', '.join(f'{a} → {b}' for a, b in list(renamed.items())[:6])
@@ -800,7 +909,7 @@ def run_job(job, base, log=print):
                'phases': {c['id']: c['phase'] for c in cases if c.get('phase') and c['id'] in ids},
                'jobs': {c['id']: c['jobs'] for c in cases if c.get('jobs') and c['id'] in ids},
                'tat_base': job.get('tat_base'),
-               'tat_bases': {c['id']: c['tat_base'] for c in cases if c['id'] in ids and c.get('tat_base')},
+               'tat_bases': {c['id']: c['tat_bases'] for c in cases if c['id'] in ids and c.get('tat_bases')},     # 케이스마다 기준선 목록
                'baselines': _html_baselines([c for c in cases if c['id'] in ids], gmetrics)}
         hpath = versioned_path(os.path.join(outdir, f'{fname}.html'))
         if os.path.basename(hpath) != f'{fname}.html':
@@ -883,6 +992,7 @@ def run_job(job, base, log=print):
     if roles:                                                   # 어떤 역할 지정으로 만들었는지 결과 폴더에 남긴다
         roles_mod.save(os.path.join(outdir, 'metric_roles.csv'), roles)
     rec['summary_pending'] = [os.path.basename(x) for x in summary_left]
+    rec['skipped'] = [list(x) for x in job.get('skipped') or []]       # 건너뛴 케이스와 이유
 
     def write_build(path):
         with open(path, 'w', encoding='utf-8') as f:
@@ -891,5 +1001,7 @@ def run_job(job, base, log=print):
     # 수집 끊김 점검 결과: 케이스 정보 엑셀의 비고 열에 옮겨 적을 수 있게 표로도 남긴다
     _write_retry(lambda path: pd.DataFrame([{'케이스명': k, '수집 점검': v} for k, v in rec['checks'].items()])
                  .to_csv(path, index=False, encoding='utf-8-sig'), os.path.join(outdir, 'collection_check.csv'), log)
+    for cid, why in rec['skipped']:
+        log(f'[건너뛴 케이스] {why}')
     log('[완료] ' + '\n[완료] '.join(rec['outputs']))
     return rec

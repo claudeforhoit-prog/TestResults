@@ -4,6 +4,8 @@ import queue
 import subprocess
 import sys
 import threading
+
+import pandas as pd
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
@@ -202,6 +204,7 @@ COLORS = dict(bg='#f3f5f8', card='#ffffff', line='#d5dbe3', head='#e8edf4', ink=
               tab='#e3e8ef', tab_h='#d5dce6', field='#aeb7c2')
 NO_BASE = '(기준선 없음)'
 NO_REF = '(비교 안 함)'
+NO_PCASE = '(없음)'
 KINDS = ('BM', 'VM')
 FONT = 'Malgun Gothic'
 
@@ -243,6 +246,46 @@ def base_label(b):
         return f'{b["name"]} · {float(str(b.get("tat", "")).replace(",", "")):,.2f} s'
     except (TypeError, ValueError):
         return f'{b["name"]} · ' + ('TAT 대표 케이스에서 계산' if BD.has_data(b) else 'TAT 없음')
+
+
+BASE_SEP = ' + '
+
+
+def pick_bases(root, baselines, current, title, on_ok):
+    """기준선을 여러 개 고르는 창: 탭 2 에 등록한 기준선마다 체크 칸. 확인을 누르면 on_ok(고른 이름 목록, 등록 순서)."""
+    C = COLORS
+    win = tk.Toplevel(root)
+    win.title(title)
+    win.transient(root)
+    win.configure(bg=C['card'])
+    f = ttk.Frame(win, padding=12)
+    f.pack(fill='both', expand=True)
+    ttk.Label(f, text='기준선을 하나 이상 체크하면 기준선마다 Degradation 을 계산한다. 모두 풀면 기준선 없음.',
+              style='Hint.TLabel').pack(anchor='w', pady=(0, 8))
+    cur = set(current or [])
+    vars_ = []
+    if not baselines:
+        ttk.Label(f, text='등록한 기준선이 없습니다. 탭 2 기준선에서 먼저 등록하십시오.').pack(anchor='w')
+    for b in baselines:
+        var = tk.BooleanVar(value=b['name'] in cur)
+        ttk.Checkbutton(f, text=base_label(b) + (f' · {b["kind"]}' if b.get('kind') else ''), variable=var).pack(anchor='w', pady=1)
+        vars_.append((b['name'], var))
+
+    def ok():
+        names = [n for n, var in vars_ if var.get()]
+        win.destroy()
+        on_ok(names)
+
+    def set_all(val):
+        for _, var in vars_:
+            var.set(val)
+    bb = ttk.Frame(f)
+    bb.pack(fill='x', pady=(12, 0))
+    ttk.Button(bb, text='전체 체크', command=lambda: set_all(True)).pack(side='left')
+    ttk.Button(bb, text='전체 해제', command=lambda: set_all(False)).pack(side='left', padx=(4, 0))
+    ttk.Button(bb, text='확인', style='Blue.TButton', command=ok).pack(side='right')
+    ttk.Button(bb, text='취소', command=win.destroy).pack(side='right', padx=6)
+    return {'win': win, 'vars': vars_, 'ok': ok}
 
 
 def edit_cell(tree, iid, col, values=None, on_done=None):
@@ -501,12 +544,49 @@ def build(root):
     def name_of_choice(text):
         return '' if text == NO_BASE else text.split(' · ')[0]
 
+    # 기준선은 케이스 · 비교 리포트 · 요약 표마다 여러 개를 고를 수 있다. 이름 목록으로 저장한다(이전 판은 이름 하나: 'base' · 'baseline')
+    def row_bases(r):
+        return [str(x) for x in (r.get('bases') if isinstance(r.get('bases'), list) else ([r['base']] if r.get('base') else [])) if x]
+
+    def set_row_bases(r, names):
+        r['bases'] = [n for n in dict.fromkeys(names) if n]
+        r['base'] = r['bases'][0] if r['bases'] else ''          # 이전 판이 읽는 칸
+
+    def names_text(names, label=False):
+        """고른 기준선을 화면에 보이는 글. 없는 기준선은 '(없는 기준선)' 을 붙인다."""
+        out = []
+        for n in names or []:
+            b = base_by_name(n)
+            out.append((base_label(b) if label else n) if b else f'{n} (없는 기준선)')
+        return BASE_SEP.join(out) if out else NO_BASE
+
+    def base_obj(b):
+        return {'name': b['name'], 'kind': b.get('kind', ''), 'cond': b.get('cond', ''), 'note': b.get('note', ''),
+                'value': str(b.get('tat', '')).replace(',', '') or 0, 'has_data': BD.has_data(b)}
+
+    def set_bulk_bases(names):
+        state['bulk_bases'] = list(names)
+        bulk_var.set(names_text(names))
+
+    def set_cmp_bases(names):
+        state['cmp_bases'] = list(names)
+        cmp_base.set(names_text(names))
+        cmp_save_state()
+
+    def rename_base(old, new):
+        """기준선 이름을 바꾸거나(new) 지웠을 때(new = None): 그 기준선을 고른 곳의 이름 목록을 맞춘다."""
+        fix = lambda names: [x for x in ((new if n == old else n) for n in names) if x]
+        for r in state['rows'].values():
+            set_row_bases(r, fix(row_bases(r)))
+        state['bulk_bases'] = fix(state.get('bulk_bases') or [])
+        state['cmp_bases'] = fix(state.get('cmp_bases') or [])
+
     def save_baselines():
         pb_base['save']()
-        bulk_cb.config(values=base_choices())
-        cmp_base_cb.config(values=base_choices())
+        bulk_var.set(names_text(state.get('bulk_bases')))
         refresh_cases()
         if state['cases']:
+            cmp_save_state()             # 이름을 바꾸거나 지운 기준선을 리포트 기준선 저장값에도 반영한 뒤 다시 읽는다
             cmp_sync()
 
     # ── 탭 1: 테스트 케이스
@@ -535,7 +615,7 @@ def build(root):
     tree.grid(row=0, column=0, sticky='nsew')
     sy.grid(row=0, column=1, sticky='ns')
     sx.grid(row=1, column=0, sticky='we')
-    ttk.Label(tab1, text='생성 칸을 누르면 체크가 바뀐다. 설명 · 포함할 VM · 기준선 · 비교 기준 케이스 칸은 두 번 눌러 고친다. 체크한 케이스만 리포트를 만든다. '
+    ttk.Label(tab1, text='생성 칸을 누르면 체크가 바뀐다. 설명 · 잡 종료 · 포함할 VM · 기준선 · 비교 기준 케이스 칸은 두 번 눌러 고친다 (잡 종료를 비우면 자동 감지). 체크한 케이스만 리포트를 만든다. '
                          '고친 내용은 자동 저장되고 원본 파일은 바꾸지 않는다.', style='Hint.TLabel').pack(anchor='w', pady=(6, 0))
     ttk.Label(tab1, textvariable=count_var, style='Hint.TLabel').pack(anchor='w')
 
@@ -552,15 +632,14 @@ def build(root):
         n = 0
         for c_ in state['cases']:
             r = state['rows'][c_['id']]
-            b = base_by_name(r.get('base', ''))
-            btxt = base_label(b) if b else (f'{r["base"]} (없는 기준선)' if r.get('base') else NO_BASE)
+            btxt = names_text(row_bases(r), label=len(row_bases(r)) == 1)
             n += bool(r['gen'])
             tree.insert('', 'end', iid=c_['id'], tags=('on' if r['gen'] else 'off',), values=(
                 '☑' if r['gen'] else '☐', c_['id'], r['label'], c_.get('group') or '', c_.get('host') or '',
-                f'{c_["start"]:%Y-%m-%d %H:%M:%S}', '자동' if c_.get('end_auto') else f'{c_["end"]:%Y-%m-%d %H:%M:%S}',
+                f'{c_["start"]:%Y-%m-%d %H:%M:%S}', (r['end'] + ' (화면)') if r.get('end') else ('자동' if c_.get('end_auto') else f'{c_["end"]:%Y-%m-%d %H:%M:%S}'),
                 r['vms'], c_.get('end_refs') or '', btxt, ref_text(r.get('ref', ''))))
         if state['cases']:
-            count_var.set(f'케이스 {len(state["cases"])}건 중 {n}건 생성 · 기준선 지정 {sum(1 for r in state["rows"].values() if base_by_name(r.get("base", "")))}건')
+            count_var.set(f'케이스 {len(state["cases"])}건 중 {n}건 생성 · 기준선 지정 {sum(1 for r in state["rows"].values() if any(base_by_name(n_) for n_ in row_bases(r)))}건')
 
     def load_cases(show_error=True):
         p = v['cases'].get()
@@ -585,7 +664,8 @@ def build(root):
             o = old.get(c_['id'], {}) if isinstance(old.get(c_['id']), dict) else {}
             state['rows'][c_['id']] = {'gen': bool(o.get('gen', True)), 'label': str(o.get('label', c_.get('label') or '')),
                                        'base': str(o.get('base', '')), 'vms': str(o.get('vms', c_.get('vms') or '')),
-                                       'ref': str(o.get('ref', ''))}
+                                       'ref': str(o.get('ref', '')), 'end': str(o.get('end', ''))}
+            set_row_bases(state['rows'][c_['id']], row_bases(o))
         refresh_cases()
         cmp_sync()
         return True
@@ -600,12 +680,27 @@ def build(root):
         key = tree['columns'][int(col[1:]) - 1]
         if key == 'label':
             state['rows'][iid]['label'] = val.strip()
-        elif key == 'base':
-            state['rows'][iid]['base'] = name_of_choice(val)
+        elif key == 'base':                      # val: 이름 목록, 또는 목록에 보이는 글 하나
+            set_row_bases(state['rows'][iid], list(val) if isinstance(val, (list, tuple)) else [name_of_choice(val)])
         elif key == 'vms':
             state['rows'][iid]['vms'] = val.strip()
         elif key == 'ref':
             state['rows'][iid]['ref'] = '' if ref_key(val) == iid else ref_key(val)
+        elif key == 'end':
+            txt = val.replace('(화면)', '').strip()
+            if txt in ('', '자동'):
+                state['rows'][iid]['end'] = ''
+            else:
+                try:
+                    t_ = pd.Timestamp(txt)
+                except (ValueError, TypeError):
+                    messagebox.showwarning('잡 종료 시각', '날짜와 시각으로 적으십시오. 예: 2026-01-05 14:00:00 (비우면 자동 감지 · 파일 값)')
+                    return
+                c_ = next(x for x in state['cases'] if x['id'] == iid)
+                if t_ <= c_['start']:
+                    messagebox.showwarning('잡 종료 시각', f'잡 시작 시각({c_["start"]:%Y-%m-%d %H:%M:%S})보다 뒤여야 합니다.')
+                    return
+                state['rows'][iid]['end'] = f'{t_:%Y-%m-%d %H:%M:%S}'
         save_cases()
         refresh_cases()
 
@@ -622,12 +717,13 @@ def build(root):
         if not iid or not col:
             return
         key = tree['columns'][int(col[1:]) - 1]
-        if key in ('label', 'vms'):
+        if key in ('label', 'vms', 'end'):
             state['edit'] = edit_cell(tree, iid, col, None, cell_done)
         elif key == 'ref':
             state['edit'] = edit_cell(tree, iid, col, [x for x in ref_choices() if x != iid], cell_done)
         elif key == 'base':
-            state['edit'] = edit_cell(tree, iid, col, base_choices(), cell_done)
+            state['pick'] = pick_bases(root, state['baselines'], row_bases(state['rows'][iid]), f'{iid}: 기준선 고르기 (여러 개 가능)',
+                                       lambda names: cell_done(iid, col, names))
 
     def apply_base(all_rows):
         ids = [c_['id'] for c_ in state['cases']] if all_rows else list(tree.selection())
@@ -635,7 +731,7 @@ def build(root):
             messagebox.showinfo('기준선 일괄 적용', '표에서 적용할 케이스를 먼저 고르십시오. (Shift · Ctrl 로 여러 줄 선택)')
             return
         for cid in ids:
-            state['rows'][cid]['base'] = name_of_choice(bulk_var.get())
+            set_row_bases(state['rows'][cid], state.get('bulk_bases') or [])
         save_cases()
         refresh_cases()
         tree.selection_set([i for i in ids if tree.exists(i)])
@@ -697,8 +793,9 @@ def build(root):
     ttk.Button(bar, text='전체 선택', command=lambda: set_gen(list(state['rows']), True)).pack(side='left', padx=(8, 0))
     ttk.Button(bar, text='전체 해제', command=lambda: set_gen(list(state['rows']), False)).pack(side='left', padx=(4, 0))
     ttk.Label(bar, text='기준선 일괄 적용').pack(side='left', padx=(24, 6))
-    bulk_cb = ttk.Combobox(bar, textvariable=bulk_var, values=base_choices(), state='readonly', width=28)
-    bulk_cb.pack(side='left')
+    ttk.Entry(bar, textvariable=bulk_var, state='readonly', width=28).pack(side='left')
+    ttk.Button(bar, text='기준선 고르기…', command=lambda: state.update(pick=pick_bases(
+        root, state['baselines'], state.get('bulk_bases'), '일괄 적용할 기준선 고르기 (여러 개 가능)', set_bulk_bases))).pack(side='left', padx=(4, 0))
     ttk.Button(bar, text='전체 케이스에 적용', style='Purple.TButton', command=lambda: apply_base(True)).pack(side='left', padx=(6, 0))
     ttk.Button(bar, text='선택한 케이스에 적용', style='Purple.TButton', command=lambda: apply_base(False)).pack(side='left', padx=(4, 0))
     ttk.Label(bar3, text='비교 기준 케이스 일괄 적용').pack(side='left', padx=(0, 6))
@@ -719,8 +816,7 @@ def build(root):
     def apply_bases(d):
         state['baselines'] = [dict(b) for b in d.get('baselines', []) if isinstance(b, dict) and b.get('name')]
         refresh_bases()
-        bulk_cb.config(values=base_choices())
-        cmp_base_cb.config(values=base_choices())
+        bulk_var.set(names_text(state.get('bulk_bases')))
         refresh_cases()
         if state['cases']:
             cmp_sync()
@@ -760,10 +856,7 @@ def build(root):
             if not val or any(o is not b and o['name'] == val for o in state['baselines']):
                 messagebox.showwarning('기준선', '기준선 이름은 비울 수 없고 서로 달라야 합니다.')
                 return
-            for allrows in [state['rows']]:          # 이 기준선을 쓰는 케이스의 이름도 같이 바꾼다
-                for r in allrows.values():
-                    if r.get('base') == b['name']:
-                        r['base'] = val
+            rename_base(b['name'], val)              # 이 기준선을 고른 케이스 · 비교 리포트의 이름도 같이 바꾼다
             if state['cases']:
                 save_cases()
         if key == 'tat' and val:
@@ -803,9 +896,7 @@ def build(root):
         sel = btree.selection()
         if sel and messagebox.askyesno('기준선', f'기준선 "{state["baselines"][int(sel[0])]["name"]}" 을 지울까요? 이 기준선을 쓰는 케이스는 기준선 없음이 됩니다.'):
             name = state['baselines'].pop(int(sel[0]))['name']
-            for r in state['rows'].values():
-                if r.get('base') == name:
-                    r['base'] = ''
+            rename_base(name, None)
             if state['cases']:
                 save_cases()
             refresh_bases()
@@ -956,7 +1047,7 @@ def build(root):
     cmp_title = tk.StringVar()
     cmp_base = tk.StringVar(value=NO_BASE)
     cmp_phase = tk.BooleanVar(value=False)
-    cmp_pcase = tk.StringVar()
+    cmp_pcase = tk.StringVar(value=NO_PCASE)
     cmp_word = tk.BooleanVar(value=True)
     cmp_html = tk.BooleanVar(value=True)
     cmp_add = tk.StringVar(value=CMP.TAT)
@@ -983,17 +1074,18 @@ def build(root):
     ttk.Label(crow, text='제목').pack(side='left')
     ttk.Entry(crow, textvariable=cmp_title, width=26).pack(side='left', padx=(6, 14))
     ttk.Label(crow, text='리포트 기준선').pack(side='left')
-    cmp_base_cb = ttk.Combobox(crow, textvariable=cmp_base, values=[NO_BASE], state='readonly', width=24)
-    cmp_base_cb.pack(side='left', padx=(6, 14))
+    ttk.Entry(crow, textvariable=cmp_base, state='readonly', width=24).pack(side='left', padx=(6, 4))
+    ttk.Button(crow, text='기준선 고르기…', command=lambda: state.update(pick=pick_bases(
+        root, state['baselines'], state.get('cmp_bases'), '리포트 기준선 고르기 (여러 개 가능)', set_cmp_bases))).pack(side='left', padx=(0, 14))
     ttk.Label(crow, text='출력').pack(side='left')
     ttk.Checkbutton(crow, text='Word', variable=cmp_word).pack(side='left', padx=(6, 0))
     ttk.Checkbutton(crow, text='HTML (비교하는 케이스를 담은 HTML)', variable=cmp_html).pack(side='left', padx=(8, 0))
     crow2 = ttk.Frame(tabc)
     crow2.pack(fill='x', pady=(0, 8))
     ttk.Checkbutton(crow2, text='시계열 그래프 배경에 phase 구간 표시 · 기준 케이스', variable=cmp_phase).pack(side='left')
-    cmp_pcase_cb = ttk.Combobox(crow2, textvariable=cmp_pcase, values=[], state='readonly', width=24)
+    cmp_pcase_cb = ttk.Combobox(crow2, textvariable=cmp_pcase, values=[NO_PCASE], state='readonly', width=24)
     cmp_pcase_cb.pack(side='left', padx=(6, 14))
-    ttk.Label(crow2, text='리포트 기준선을 고르면 TAT 막대에 점선과 Degradation 을 적는다. (기준선 없음) 이면 적지 않는다',
+    ttk.Label(crow2, text='리포트 기준선(여러 개 가능): TAT 막대에 기준선 TAT 점선. Degradation 은 넣을 지표의 Degradation 항목(막대 · 표)으로 싣는다',
               style='Hint.TLabel').pack(side='left')
     cpw = ttk.Frame(tabc)
     cpw.pack(fill='both', expand=True)
@@ -1048,12 +1140,17 @@ def build(root):
     def cmp_key():
         return case_key()
 
+    def pcase_id():
+        """phase 배경 기준 케이스. (없음) 이면 빈 글(배경을 그리지 않는다)."""
+        return '' if cmp_pcase.get() in ('', NO_PCASE) else cmp_pcase.get()
+
     def cmp_save_state():
         if hold['cmp'] or not cmp_key():
             return
         allst = dict(settings_mod.load().get('compare_state', {}))
-        allst[cmp_key()] = {'title': cmp_title.get(), 'baseline': name_of_choice(cmp_base.get()), 'phase_bg': cmp_phase.get(),
-                            'phase_case': cmp_pcase.get(), 'rows': state['cmp_rows']}
+        allst[cmp_key()] = {'title': cmp_title.get(), 'baselines': list(state.get('cmp_bases') or []),
+                            'baseline': (state.get('cmp_bases') or [''])[0], 'phase_bg': cmp_phase.get(),
+                            'phase_case': pcase_id(), 'rows': state['cmp_rows']}
         settings_mod.save({'compare_state': allst})
 
     def cmp_selected():
@@ -1079,9 +1176,9 @@ def build(root):
         if select and ctree.exists(select):
             ctree.selection_set(select)
         ids = [r['id'] for r in state['cmp_rows'] if not SM.is_prior(r['id'])]
-        cmp_pcase_cb.config(values=ids)
-        if cmp_pcase.get() not in ids:
-            cmp_pcase.set(next((r['id'] for r in cmp_selected()), ids[0] if ids else ''))
+        cmp_pcase_cb.config(values=[NO_PCASE] + ids)
+        if cmp_pcase.get() not in [NO_PCASE] + ids:
+            cmp_pcase.set(NO_PCASE)
         cmp_draw_colors()
 
     def cmp_sync():
@@ -1105,11 +1202,11 @@ def build(root):
                     r['palette'] = auto[i % len(auto)]
             state['cmp_rows'] = rows
             cmp_title.set(str(old.get('title', '')))
-            b = base_by_name(str(old.get('baseline', '')))
-            cmp_base_cb.config(values=base_choices())
-            cmp_base.set(base_label(b) if b else NO_BASE)
+            state['cmp_bases'] = [str(x) for x in (old.get('baselines') if isinstance(old.get('baselines'), list)
+                                                    else ([old['baseline']] if old.get('baseline') else [])) if x]
+            cmp_base.set(names_text(state['cmp_bases']))
             cmp_phase.set(bool(old.get('phase_bg', False)))
-            cmp_pcase.set(str(old.get('phase_case', '')))
+            cmp_pcase.set(str(old.get('phase_case', '')) or NO_PCASE)
             cmp_refresh_cases()
         finally:
             hold['cmp'] = False
@@ -1172,9 +1269,10 @@ def build(root):
             n += bool(it.get('on', True))
             mtree.insert('', 'end', iid=str(i), tags=('' if it.get('on', True) else 'off',),
                          values=('☑' if it.get('on', True) else '☐', n if it.get('on', True) else '', it['metric'],
-                                 (f'항목 {len(it.get("items") or [])}개' + (f' · 기준선 {it["baseline"]}' if it.get('baseline') else '')) if it['metric'] == CMP.SUMMARY else
-                                 '평균 · 최소 · 최대' if it.get('chart') == 'table' else
-                                 CMP.VALUES[it['value']] if it['metric'] not in CMP.JOB_ITEMS else ('잡 평균' if it['metric'] == CMP.TAT else '단계 self 시간' if it['metric'] == CMP.PHASE else '세트 평균'),
+                                 (f'항목 {len(it.get("items") or [])}개' + (f' · 기준선 {", ".join(CMP.normalize(it)["baselines"])}' if CMP.normalize(it)['baselines'] else '')) if it['metric'] == CMP.SUMMARY else
+                                 '평균 · 최소 · 최대' if it.get('chart') == 'table' and it['metric'] != CMP.DEG else
+                                 CMP.VALUES[it['value']] if it['metric'] not in CMP.JOB_ITEMS else ('잡 평균' if it['metric'] == CMP.TAT else '단계 self 시간' if it['metric'] == CMP.PHASE
+                                                                                                else ('기준선 ' + ', '.join(it['baselines']) if it.get('baselines') else '리포트 기준선 전부') if it['metric'] == CMP.DEG else '세트 평균'),
                                  CMP.CHARTS[it['chart']], it.get('vms', '')))
         if select is not None and mtree.exists(str(select)):
             mtree.selection_set(str(select))
@@ -1243,12 +1341,24 @@ def build(root):
             summary_dialog(int(iid))
             return
         job_item = it['metric'] in CMP.JOB_ITEMS
-        if key == 'value' and not job_item and it['chart'] not in ('table', 'stack'):
+        if key == 'value' and it['metric'] == CMP.DEG:      # Degradation 항목: 리포트 기준선 가운데 쓸 기준선을 고른다 (모두 풀면 전부)
+            rb_ = [b_ for b_ in state['baselines'] if b_['name'] in (state.get('cmp_bases') or [])]
+            if not rb_:
+                messagebox.showinfo('Degradation', '리포트 기준선을 먼저 고르십시오. (탭 4 위쪽의 [기준선 고르기…])')
+                return
+            state['pick'] = pick_bases(root, rb_, it.get('baselines') or [], 'Degradation 에 쓸 기준선 (모두 풀면 리포트 기준선 전부)',
+                                       lambda names, i_=int(iid): cmp_deg_bases(i_, names))
+        elif key == 'value' and not job_item and it['chart'] not in ('table', 'stack'):
             state['edit'] = edit_cell(mtree, iid, col, list(CMP.VALUES.values()), cmp_metric_done)
         elif key == 'chart' and len(CMP.chart_choices(it['metric'])) > 1:
             state['edit'] = edit_cell(mtree, iid, col, [CMP.CHARTS[k] for k in CMP.chart_choices(it['metric'])], cmp_metric_done)
         elif key == 'vms' and it['metric'] != CMP.PHASE:
             state['edit'] = edit_cell(mtree, iid, col, None, cmp_metric_done)
+
+    def cmp_deg_bases(idx, names):
+        state['cmp_metrics'][idx] = dict(state['cmp_metrics'][idx], baselines=list(names))
+        cmp_save_preset()
+        cmp_refresh_metrics(idx)
 
     def summary_dialog(idx, auto_ok=False):
         """요약 표 설정 창: 넣을 항목과 항목마다의 통계(평균 · 최소 · 최대), 행 · 열 방향, Load · Compute, 기준선(TAT Degradation), 포함할 VM."""
@@ -1264,7 +1374,7 @@ def build(root):
         ttk.Label(f, text='TAT 는 TAT 로그, phase 는 phase 로그, 그 밖은 지표(잡 실행 구간 통계). 잡별 값은 TAT · phase 만(잡마다 열 1개). 지표 목록은 [지표 목록 읽기]',
                   style='Hint.TLabel').pack(anchor='w')
         names = [CMP.TAT, CMP.PHASE] + [m for m in dict.fromkeys(state['metric_names'] + [x['metric'] for x in state['cmp_metrics']])
-                                        if m not in (CMP.SUMMARY, CMP.TAT, CMP.PHASE, CMP.CONC)]
+                                        if m not in (CMP.SUMMARY, CMP.TAT, CMP.PHASE, CMP.CONC, CMP.DEG)]
         names += [m for m in it['items'] if m not in names]
         box = ttk.Frame(f)
         box.pack(fill='both', expand=True, pady=(6, 8))
@@ -1304,10 +1414,16 @@ def build(root):
         ttk.Label(o, text='기준선').grid(row=2, column=0, sticky='w', pady=3)
         bf = ttk.Frame(o)
         bf.grid(row=2, column=1, sticky='w')
-        b0 = base_by_name(it.get('baseline', ''))
-        bvar = tk.StringVar(value=base_label(b0) if b0 else NO_BASE)
-        ttk.Combobox(bf, textvariable=bvar, values=base_choices(), state='readonly', width=30).pack(side='left')
-        ttk.Label(o, text='탭 2 에 등록한 기준선. 고르면 TAT 에 기준선 대비 Degradation (%) 를 넣는다. (기준선 없음) 이면 넣지 않는다',
+        bsel = {'names': list(it.get('baselines') or [])}
+        bvar = tk.StringVar(value=names_text(bsel['names']))
+
+        def set_sum_bases(names):
+            bsel['names'] = list(names)
+            bvar.set(names_text(names))
+        ttk.Entry(bf, textvariable=bvar, state='readonly', width=44).pack(side='left')
+        ttk.Button(bf, text='기준선 고르기…', command=lambda: state.update(pick=pick_bases(
+            win, state['baselines'], bsel['names'], '요약 표 기준선 고르기 (여러 개 가능)', set_sum_bases))).pack(side='left', padx=(4, 0))
+        ttk.Label(o, text='탭 2 에 등록한 기준선(여러 개 가능). 고르면 TAT 에 기준선마다 Degradation (%) 열을 넣는다. (기준선 없음) 이면 넣지 않는다',
                   style='Hint.TLabel').grid(row=3, column=1, sticky='w')
         vmv = tk.StringVar(value=it.get('vms', ''))
         ttk.Label(o, text='포함할 VM').grid(row=4, column=0, sticky='w', pady=3)
@@ -1323,7 +1439,7 @@ def build(root):
                                        + (f'\n통계가 없는 항목: {", ".join(empty)}' if empty else ''), parent=win)
                 return
             state['cmp_metrics'][idx] = dict(CMP.normalize(dict(it, items=items, item_stats=ist, orient=orient.get(), phase_split=split.get(),
-                                                                baseline=name_of_choice(bvar.get()), vms=vmv.get().strip())),
+                                                                baselines=list(bsel['names']), baseline=(bsel['names'] or [''])[0], vms=vmv.get().strip())),
                                              on=state['cmp_metrics'][idx].get('on', True))
             cmp_save_preset()
             cmp_refresh_metrics(idx)
@@ -1332,7 +1448,7 @@ def build(root):
         b.pack(fill='x', pady=(10, 0))
         ttk.Button(b, text='확인', style='Blue.TButton', command=ok).pack(side='right')
         ttk.Button(b, text='취소', command=win.destroy).pack(side='right', padx=6)
-        return {'win': win, 'rows': rowv, 'orient': orient, 'split': split, 'base': bvar, 'vms': vmv, 'ok': ok, 'names': names}
+        return {'win': win, 'rows': rowv, 'orient': orient, 'split': split, 'base': bvar, 'set_bases': set_sum_bases, 'vms': vmv, 'ok': ok, 'names': names}
 
     def cmp_load_names():
         if not os.path.isfile(v['cases'].get()) or not os.path.isdir(v['data'].get()):
@@ -1347,19 +1463,23 @@ def build(root):
     def summary_spec(it):
         """넣을 지표 1개 → spec. 요약 표의 기준선 이름은 지금 기준선 프로파일의 값으로 바꿔 넣는다(baseline_obj)."""
         x = {k: v_ for k, v_ in it.items() if k != 'on'}
-        if x.get('metric') == CMP.SUMMARY and x.get('baseline'):
-            b = base_by_name(x['baseline'])
-            x['baseline_obj'] = {'name': b['name'], 'value': str(b.get('tat', '')).replace(',', '') or 0, 'has_data': BD.has_data(b)} if b else None
+        if x.get('metric') == CMP.SUMMARY:
+            names = CMP.normalize(x)['baselines']
+            x['baselines'], x['baseline'] = names, (names[0] if names else '')
+            if names:
+                x['baseline_objs'] = [base_obj(b) for b in map(base_by_name, names) if b]
+                x['baseline_obj'] = x['baseline_objs'][0] if x['baseline_objs'] else None
+                x['baseline_missing'] = [n for n in names if not base_by_name(n)]
         return x
 
     def cmp_spec():
-        b = base_by_name(name_of_choice(cmp_base.get()))
+        bs = [base_obj(b) for b in map(base_by_name, state.get('cmp_bases') or []) if b]
         return {'title': cmp_title.get().strip(),
                 'cases': [{'id': r['id'], 'name': r['name'], 'palette': r['palette'], 'display': ref_text(r['id'])} for r in cmp_selected()],
                 'metrics': [summary_spec(it) for it in state['cmp_metrics'] if it.get('on', True)],
-                'baseline': ({'name': b['name'], 'kind': b.get('kind', ''), 'cond': b.get('cond', ''), 'note': b.get('note', ''),
-                              'value': str(b.get('tat', '')).replace(',', '') or 0, 'has_data': BD.has_data(b)} if b else None),
-                'phase_bg': cmp_phase.get(), 'phase_case': cmp_pcase.get(), 'word': cmp_word.get(), 'html': cmp_html.get()}
+                'baselines': bs, 'baseline': bs[0] if bs else None,
+                'baseline_missing': [n for n in state.get('cmp_bases') or [] if not base_by_name(n)],
+                'phase_bg': bool(cmp_phase.get() and pcase_id()), 'phase_case': pcase_id(), 'word': cmp_word.get(), 'html': cmp_html.get()}
 
     ctree.bind('<Button-1>', ctree_click)
     ctree.bind('<Double-1>', ctree_double)
@@ -1406,7 +1526,7 @@ def build(root):
     ttk.Button(rb2, text='아래로', width=7, command=lambda: cmp_metric_move(1)).pack(side='left', padx=(4, 0))
     ttk.Label(rb2, text='[지표 목록 읽기] 를 누르면 데이터의 지표 이름이 위 목록에 나온다',
               style='Hint.TLabel').pack(side='left', padx=10)
-    for var_ in (cmp_title, cmp_base, cmp_phase, cmp_pcase):
+    for var_ in (cmp_title, cmp_phase, cmp_pcase):
         var_.trace_add('write', lambda *_: cmp_save_state())
     for var_ in (cmp_word, cmp_html):
         var_.trace_add('write', lambda *_: cmp_save_preset())
@@ -1455,10 +1575,49 @@ def build(root):
                                                    to_gb.get(), to_gbps.get()),
                          daemon=True).start()
 
+    def ask_case(cid, msg):
+        """생성 중 케이스 하나가 실패했을 때(작업 스레드에서 부른다): 화면에 창을 띄워 답을 받을 때까지 기다린다.
+        반환 True = 이 케이스를 건너뛰고 나머지를 계속 만든다, False = 중단."""
+        if state.get('skip_all'):
+            return True
+        box = {'ev': threading.Event(), 'ans': 'stop'}
+        q.put(('ask', (cid, msg, box)))
+        box['ev'].wait()
+        if box['ans'] == 'all':
+            state['skip_all'] = True
+        return box['ans'] in ('skip', 'all')
+
+    def case_error_dialog(cid, msg, box):
+        """케이스 실패 창: [이 케이스 건너뛰고 계속] [이후 실패도 모두 건너뛰기] [중단]. 창을 닫으면 중단."""
+        win = tk.Toplevel(root)
+        win.title('케이스를 만들지 못함')
+        win.transient(root)
+        win.configure(bg=C['card'])
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill='both', expand=True)
+        ttk.Label(f, text=f'케이스 {cid} 를 만들지 못했습니다.', style='Head.TLabel').pack(anchor='w')
+        ttk.Label(f, text=msg, wraplength=640, justify='left').pack(anchor='w', pady=(8, 10))
+        ttk.Label(f, text='이 케이스를 건너뛰고 나머지 케이스를 계속 만들지, 생성을 중단할지 고르십시오.', style='Hint.TLabel').pack(anchor='w')
+
+        def done(ans):
+            if not box['ev'].is_set():
+                box['ans'] = ans
+                box['ev'].set()
+            win.destroy()
+        bb = ttk.Frame(f)
+        bb.pack(fill='x', pady=(14, 0))
+        ttk.Button(bb, text='이 케이스 건너뛰고 계속', style='Green.TButton', command=lambda: done('skip')).pack(side='left')
+        ttk.Button(bb, text='이후 실패도 모두 건너뛰기', command=lambda: done('all')).pack(side='left', padx=6)
+        ttk.Button(bb, text='중단', style='Red.TButton', command=lambda: done('stop')).pack(side='right')
+        win.protocol('WM_DELETE_WINDOW', lambda: done('stop'))
+        win.grab_set()
+        return {'win': win, 'done': done}
+
     def worker(kw):
         from .build import run_csv
         try:
-            rec = run_csv(log=lambda m: q.put(('log', m)), **kw)
+            state['skip_all'] = False
+            rec = run_csv(log=lambda m: q.put(('log', m)), on_case_error=state.get('on_case_error') or ask_case, **kw)
             q.put(('done', rec))
         except SystemExit as e:
             q.put(('err', str(e)))
@@ -1489,16 +1648,18 @@ def build(root):
             if not only:
                 miss.append('[탭 1 테스트 케이스] 생성할 케이스를 하나 이상 체크하십시오.')
             for cid in only:
-                name = state['rows'][cid].get('base', '')
-                b = base_by_name(name)
-                if name and not b:
-                    miss.append(f'[탭 1 테스트 케이스] {cid}: 기준선 "{name}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 기준선을 다시 고르십시오.')
-                elif b and BD.problems(b):
-                    miss.append(f'[탭 2 기준선] 기준선 {b["name"]}: ' + ' '.join(BD.problems(b)) + f' ({cid} 에서 사용)')
-                elif b and not str(b.get('tat', '')).strip() and not BD.has_data(b):
-                    miss.append(f'[탭 2 기준선] 기준선 {b["name"]} 의 TAT 또는 대표 케이스 데이터(데이터 경로 · 호스트 이름 · 잡 시작 시각)를 적으십시오. ({cid} 에서 사용)')
-                elif not b:
+                names = row_bases(state['rows'][cid])
+                if not names:
                     warn.append(f'{cid}: 기준선 없음 (Degradation 을 적지 않음)')
+                for name in names:               # 고른 기준선마다 검사
+                    b = base_by_name(name)
+                    if not b:
+                        miss.append(f'[탭 1 테스트 케이스] {cid}: 기준선 "{name}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 기준선을 다시 고르십시오.')
+                    elif BD.problems(b):
+                        miss.append(f'[탭 2 기준선] 기준선 {b["name"]}: ' + ' '.join(BD.problems(b)) + f' ({cid} 에서 사용)')
+                    elif not str(b.get('tat', '')).strip() and not BD.has_data(b):
+                        miss.append(f'[탭 2 기준선] 기준선 {b["name"]} 의 TAT 또는 대표 케이스 데이터(데이터 경로 · 호스트 이름 · 잡 시작 시각)를 적으십시오. ({cid} 에서 사용)')
+            miss[:] = list(dict.fromkeys(miss))
         refs = {}
         for cid in only:
             k = state['rows'][cid].get('ref', '')
@@ -1510,19 +1671,23 @@ def build(root):
             else:
                 refs[cid] = k
         for c_ in state['cases']:
-            b = base_by_name(state['rows'][c_['id']].get('base', ''))
-            if b and (str(b.get('tat', '')).strip() or BD.has_data(b)):
-                bases[c_['id']] = dict(b, value=BD.typed_tat(b) or 0)
+            bl = [dict(b, value=BD.typed_tat(b) or 0) for b in map(base_by_name, row_bases(state['rows'][c_['id']]))
+                  if b and (str(b.get('tat', '')).strip() or BD.has_data(b))]
+            if bl:
+                bases[c_['id']] = bl
         spec = None
         if do_cmp:
             spec = cmp_spec()
             if not state['cases']:
                 miss.append('[탭 4 비교 리포트] 케이스 정보 파일을 먼저 불러오십시오.')
+            for n_ in spec.pop('baseline_missing', []):
+                miss.append(f'[탭 4 비교 리포트] 리포트 기준선 "{n_}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 리포트 기준선을 다시 고르십시오.')
             for x in spec['metrics']:
-                if x.get('metric') == CMP.SUMMARY and x.get('baseline') and not x.get('baseline_obj'):
-                    miss.append(f'[탭 4 비교 리포트] 요약 표의 기준선 "{x["baseline"]}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 요약 표 설정에서 다시 고르십시오.')
-                elif x.get('baseline_obj') and not float(x['baseline_obj']['value'] or 0) and not x['baseline_obj'].get('has_data'):
-                    miss.append(f'[탭 2 기준선] 기준선 {x["baseline"]} 의 TAT 가 비어 있습니다. (요약 표에서 사용)')
+                for n_ in x.pop('baseline_missing', []):
+                    miss.append(f'[탭 4 비교 리포트] 요약 표의 기준선 "{n_}" 이 지금 기준선 프로파일({pb_base["var"].get()})에 없습니다. 요약 표 설정에서 다시 고르십시오.')
+                for bo in x.get('baseline_objs') or []:
+                    if not float(bo['value'] or 0) and not bo.get('has_data'):
+                        miss.append(f'[탭 2 기준선] 기준선 {bo["name"]} 의 TAT 가 비어 있습니다. (요약 표에서 사용)')
             miss += ['[탭 4 비교 리포트] ' + m for m in CMP.validate(spec, ([c_['id'] for c_ in state['cases']] + [p_['key'] for p_ in state['priors']] + base_ids())
                                                                     if state['cases'] else None)]
             if not spec['title']:
@@ -1540,6 +1705,7 @@ def build(root):
                   only=only, case_desc={cid: r['label'] for cid, r in state['rows'].items()}, case_baselines=bases,
                   case_vms={c_['id']: state['rows'][c_['id']]['vms'] for c_ in state['cases']      # 화면에서 고친 케이스만 (그대로면 파일의 VM 열 규칙)
                             if state['rows'][c_['id']]['vms'] and state['rows'][c_['id']]['vms'] != (c_.get('vms') or '')},
+                  case_ends={cid: r['end'] for cid, r in state['rows'].items() if r.get('end')},
                   vm_filter=vm_inc.get().strip() or None, make_docs=do_case, make_html=html_var.get(), compare=spec,
                   case_refs=refs, prior_dirs=[x.strip() for x in v['prev'].get().split(';') if x.strip()],
                   baselines=[dict(b_) for b_ in state['baselines']])
@@ -1573,11 +1739,18 @@ def build(root):
             kind, val = q.get()
             if kind == 'log':
                 log.insert('end', val + '\n')
+            elif kind == 'ask':
+                log.insert('end', f'── 케이스 {val[0]} 실패: {val[1]}\n')
+                log.see('end')
+                state['case_dialog'] = case_error_dialog(*val)
             elif kind == 'done':
                 last['dir'] = val.get('outdir') or (os.path.dirname(val['outputs'][0]) if val.get('outputs') else '')
                 open_btn.config(state='normal')
                 run_btn.config(state='normal')
-                log.insert('end', '── 완료\n')
+                sk = val.get('skipped') or []
+                log.insert('end', '── 완료' + (f' (건너뛴 케이스 {len(sk)}건: {", ".join(x[0] for x in sk)})' if sk else '') + '\n')
+                if sk:
+                    messagebox.showwarning('건너뛴 케이스', f'건너뛴 케이스 {len(sk)}건은 만들지 않았습니다.\n\n' + '\n\n'.join(x[1] for x in sk))
             elif kind == 'metrics':
                 role_btn.config(state='normal')
                 if val:
@@ -1628,14 +1801,15 @@ def build(root):
             'open_roles': open_roles, 'set_roles': set_roles, 'run_btn': run_btn, 'role_btn': role_btn, 'un_chk': un_chk,
             'pal_var': pal_var, 'width_var': width_var, 'to_gb': to_gb, 'to_gbps': to_gbps, 'end_refs': end_refs, 'vm_inc': vm_inc,
             'html_var': html_var, 'gen_case': gen_case, 'gen_cmp': gen_cmp,
-            'nb': nb, 'tabs': (tab1, tab2, tab3, tabc, tab4), 'tree': tree, 'btree': btree, 'ctree': ctree, 'mtree': mtree, 'bulk_var': bulk_var,
+            'nb': nb, 'tabs': (tab1, tab2, tab3, tabc, tab4), 'tree': tree, 'btree': btree, 'ctree': ctree, 'mtree': mtree, 'bulk_var': bulk_var, 'set_bulk_bases': set_bulk_bases, 'set_cmp_bases': set_cmp_bases,
             'load_cases': load_cases, 'set_gen': set_gen, 'apply_base': apply_base, 'apply_vms': apply_vms, 'vmf_var': vmf_var, 'cell_done': cell_done,
             'base_add': base_add, 'base_done': base_done, 'base_del': base_del, 'run_args': run_args, 'check': check,
             'refresh_cases': refresh_cases, 'count_var': count_var, 'apply_ref': apply_ref, 'ref_bulk': ref_bulk, 'ref_choices': ref_choices, 'pb_base': pb_base, 'pb_opt': pb_opt, 'pb_cmp': pb_cmp,
             'cmp': {'pal': cmp_pal, 'pal_pick': cmp_pal_pick, 'title': cmp_title, 'base': cmp_base, 'phase': cmp_phase, 'pcase': cmp_pcase, 'word': cmp_word, 'html': cmp_html,
                     'toggle': cmp_toggle, 'case_done': cmp_case_done, 'case_move': cmp_case_move, 'auto_colors': cmp_auto_colors,
                     'metric_add': cmp_metric_add, 'metric_del': cmp_metric_del, 'metric_move': cmp_metric_move,
-                    'metric_done': cmp_metric_done, 'spec': cmp_spec, 'sync': cmp_sync, 'summary_dialog': summary_dialog}}
+                    'metric_done': cmp_metric_done, 'spec': cmp_spec, 'sync': cmp_sync, 'summary_dialog': summary_dialog, 'deg_bases': cmp_deg_bases},
+            'ask_case': ask_case, 'case_error_dialog': case_error_dialog}
 
 
 def main():

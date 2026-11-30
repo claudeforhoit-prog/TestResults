@@ -1,0 +1,17 @@
+# 계산 지표 정의: 수집한 지표 두 개로 새 지표를 만든다 (README 3.8).
+#   값 = 분자(num) ÷ 분모(den) × 배수(scale).  같은 케이스 · VM · 시각의 값끼리 계산한다.
+#   num · den : 지표 이름의 마지막 부분('|' 뒤). 대소문자는 구분하지 않는다.
+#               예: 'Guest Perf Generic|Cache_Miss' 와 CSV 열 'Cache_Miss' 는 둘 다 Cache_Miss 로 적는다.
+#   name      : 만들 지표 이름. 분자 지표와 같은 앞부분('Guest Perf Generic|' 등)을 붙인다.
+#   unit      : 그래프 축과 표에 적는 단위.
+#   평균(막대 · 표의 평균)은 잡 실행 구간의 분자 합계 ÷ 분모 합계 × 배수로 계산한다. 최대 · 최소 · p95 는 시각마다의 값 기준이다.
+#   분자나 분모 지표가 데이터에 없으면 그 줄은 만들지 않는다. 같은 이름의 지표가 이미 있으면 만들지 않는다.
+#   줄을 더하거나 고치면 다음 생성부터 적용된다.
+# PTI = per thousand instructions (instruction 1,000개당 횟수)
+metrics:
+  - {name: Cache_Miss_PTI,     num: Cache_Miss,     den: Instructions, scale: 1000, unit: per 1000 instr}
+  - {name: L1D_Load_Miss_PTI,  num: L1D_Load_Miss,  den: Instructions, scale: 1000, unit: per 1000 instr}
+  - {name: DTLB_Load_Miss_PTI, num: DTLB_Load_Miss, den: Instructions, scale: 1000, unit: per 1000 instr}
+  - {name: ITLB_Load_Miss_PTI, num: ITLB_Load_Miss, den: Instructions, scale: 1000, unit: per 1000 instr}
+  - {name: LLC_Load_Miss_PTI,  num: LLC_Load_Miss,  den: Instructions, scale: 1000, unit: per 1000 instr}
+  - {name: LLC_Store_Miss_PTI, num: LLC_Store_Miss, den: Instructions, scale: 1000, unit: per 1000 instr}
