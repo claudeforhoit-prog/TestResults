@@ -931,9 +931,20 @@ def run_job(job, base, log=print):
     groups = list(dict.fromkeys(c.get('group') or '' for c in doc_cases)) if job.get('make_html', True) else []
     htmls = []
 
-    def html_for(ids, g, title, fname):
+    def html_for(ids, g, title, fname, names=None):
+        """names: {케이스명: 표시 이름} 을 주면(비교 리포트의 HTML) 케이스 목록 · 범례 · 표에 케이스명 대신 표시 이름을 쓴다.
+        표시 이름이 서로 같거나 다른 케이스명과 같으면 뒤에 케이스명을 붙여 구분한다. 케이스 순서는 ids 순서."""
         sub = df[df['case'].isin(ids)]
-        gbase = baseline if baseline in ids else ids[0]
+        nm = {}
+        for i in ids:
+            n_ = str((names or {}).get(i) or '').strip() or i
+            if n_ != i and (n_ in nm.values() or n_ in ids):
+                n_ = f'{n_} ({i})'
+            nm[i] = n_
+        ren = lambda d: {nm.get(k, k): v for k, v in d.items()}
+        if names:
+            sub = sub.assign(case=sub['case'].map(lambda x: nm.get(x, x)))
+        gbase = nm[baseline] if baseline in ids else nm[ids[0]]
         have = set(sub['metric'].unique())
         gmetrics = [m for m in metrics if m in have]
         if roles and not include_unassigned:                    # 역할 미지정 지표를 넣지 않는 옵션이면 HTML 에서도 뺀다
@@ -943,15 +954,19 @@ def run_job(job, base, log=print):
         gcmp = analyze.compare(analyze.stats_table(sub), gbase, stat)
         gunits = sub.drop_duplicates('metric').set_index('metric')['unit'].to_dict()
         gtitle = title or job.get('title') or f'성능 비교 리포트 ({", ".join(ids[:4])}{" 외" if len(ids) > 4 else ""})'   # 그 그룹의 케이스만
+        gcases = [m for m in case_meta if m['id'] in ids]
+        if names:                                              # 표시 이름으로 바꾸고 고른 순서대로. 설명 뒤에 원래 케이스명을 남긴다
+            gcases = [dict(m, id=nm[m['id']], label=(m.get('label') or '') + (f' · 케이스명 {m["id"]}' if nm[m['id']] != m['id'] else ''))
+                      for m in sorted(gcases, key=lambda m: ids.index(m['id']))]
         ctx = {'title': (f'{g}: ' if g else '') + gtitle, 'date': date, 'baseline': gbase,
-               'cases': [m for m in case_meta if m['id'] in ids],
+               'cases': gcases,
                'metrics': [{'name': m, 'unit': gunits.get(m, '')} for m in gmetrics],
-               'role_order': role_order, 'case_start': case_start, 'colors': colors,
+               'role_order': role_order, 'case_start': ren(case_start), 'colors': colors,
                'metric_roles': {m: v for m, v in roles.items() if m in gset},
-               'phases': {c['id']: c['phase'] for c in cases if c.get('phase') and c['id'] in ids},
-               'jobs': {c['id']: c['jobs'] for c in cases if c.get('jobs') and c['id'] in ids},
+               'phases': ren({c['id']: c['phase'] for c in cases if c.get('phase') and c['id'] in ids}),
+               'jobs': ren({c['id']: c['jobs'] for c in cases if c.get('jobs') and c['id'] in ids}),
                'tat_base': job.get('tat_base'),
-               'tat_bases': {c['id']: c['tat_bases'] for c in cases if c['id'] in ids and c.get('tat_bases')},     # 케이스마다 기준선 목록
+               'tat_bases': ren({c['id']: c['tat_bases'] for c in cases if c['id'] in ids and c.get('tat_bases')}),     # 케이스마다 기준선 목록
                'baselines': _html_baselines([c for c in cases if c['id'] in ids], gmetrics)}
         hpath = versioned_path(os.path.join(outdir, f'{fname}.html'))
         if os.path.basename(hpath) != f'{fname}.html':
@@ -994,7 +1009,8 @@ def run_job(job, base, log=print):
             if len(hids) < len(ids):
                 log(f'[비교] HTML 에는 이번 케이스 정보 파일의 케이스만 넣는다 (이전 결과 {len(ids) - len(hids)}건은 Word 에만)')
             if hids:
-                cmp_out.append(html_for(hids, '', ctitle, compare_mod.file_title(ctitle)))
+                cmp_out.append(html_for(hids, '', ctitle, compare_mod.file_title(ctitle),
+                                        names={x['id']: x.get('name') for x in spec['cases']}))      # 비교 리포트의 표시 이름을 HTML 에도 쓴다
         log(f'[비교] {ctitle}: 케이스 {len(ids)}건 · 지표 {len(spec.get("metrics") or [])}개')
     if job.get('write_summary', True):        # 케이스 요약: 다음 리포트에서 이 결과 폴더를 '이전 결과 폴더' 로 지정하면 비교 기준으로 쓴다
         built_at = dt.datetime.now().isoformat(timespec='seconds')

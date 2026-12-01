@@ -387,6 +387,10 @@ def main():
         outs = json.loads(r4.stdout.strip().splitlines()[-1]) if r4.returncode == 0 and r4.stdout.strip() else []
         check('비교 리포트: 비교 문서와 비교 HTML 만 생성 (케이스 문서 없음)', outs == ['cmp check.docx', 'cmp check.html'], str(outs) + r4.stderr[-300:])
         if outs:
+            hc = open(os.path.join(tmp, 'out_cmp', 'cmp check.html'), encoding='utf-8').read()
+            hcases = sorted(set(re.findall(r'\{"case":\s*"([^"]+)"', hc)))
+            check('비교 리포트 HTML: 케이스명 대신 표시 이름 (설명 뒤에 원래 케이스명)', hcases == ['tA', 'tB'] and '케이스명 CASE-A' in hc, str(hcases))
+        if outs:
             import docx
             from docx.enum.text import WD_ALIGN_PARAGRAPH
             d4 = docx.Document(os.path.join(tmp, 'out_cmp', 'cmp check.docx'))
