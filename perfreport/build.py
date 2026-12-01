@@ -375,7 +375,7 @@ def default_workers():
 def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analysis=None, log=print,
             split_dir=None, report=True, margin_s=None, roles=None, include_unassigned=True,
             palette=None, chart_width_cm=None, workers=None, selection=None, to_gb=False, to_gbps=False,
-            tat_baseline=None, tat_baseline_note='', end_ref_vms='', on_case_error=None, case_roles=None, only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None, case_ends=None,
+            tat_baseline=None, tat_baseline_note='', end_ref_vms='', on_case_error=None, case_roles=None, case_colors=None, only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None, case_ends=None,
             make_docs=True, make_html=True, compare=None, prior_dirs=None, case_refs=None, write_summary=True,
             baselines=None, summary_only=False):
     """케이스 정보 CSV + 데이터 폴더 방식. 데이터 폴더의 모든 파일을 읽어 케이스마다 호스트·잡 실행 구간으로 잘라 쓴다.
@@ -403,6 +403,8 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
                     그 요약을 만들어 TAT(적은 값이 없을 때) · phase · 지표 비교에 쓴다.
     baselines: 등록한 기준선 전부(목록). 비교 리포트 케이스 · 비교 기준 케이스의 'baseline:<이름>' 을 이 목록에서 찾는다.
     summary_only: 문서 · HTML 없이 케이스 요약만 남긴다 (기준선 대표 케이스 계산용).
+    case_colors: {케이스명: 색 지정 글} 케이스 문서의 VM 색('<색 계열 이름>: 2, 3' = 그 계열의 2번 색이 VM 1, 3번 색이 VM 2. VM 순서는 이름 순서).
+                 없는 케이스는 palette(탭 3 의 색 계열)의 1번 색부터 쓴다.
     case_roles: {케이스명: VM 역할 글} 화면에서 정한 VM 역할(vm01=MAIN;vm03=SUB). 케이스 정보 파일의 VM 역할 열보다 먼저다.
                 MAIN · BM = TAT 측정 VM, SUB = 동시 실행 잡 VM. 역할이 없는 케이스는 종료 기준 VM(이전 판의 열 · 옵션)을 MAIN 으로 읽는다.
     on_case_error: 케이스 하나가 실패했을 때(데이터 없음 · 종료 시각 감지 실패 등) 부르는 함수 (케이스명, 오류 글) → True 면 그 케이스를
@@ -445,6 +447,14 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
         c['sub_only'] = bool(subs and not tat)
         c['tat_refs'] = subs if c['sub_only'] else tat          # TAT 측정 VM 패턴. SUB 만 정한 케이스는 SUB 의 첫 세트가 TAT
         c['sub_refs'] = [] if c['sub_only'] else subs
+    for c in cases:              # 케이스 문서의 VM 색 지정
+        try:
+            pi, picks = palette_mod.parse_case_colors((case_colors or {}).get(c['id']))
+        except ValueError as e:
+            raise SystemExit(f'{c["id"]}: 문서 색 지정을 읽지 못함 ({e})')
+        if pi is not None:
+            c['vm_colors'] = palette_mod.case_colors(pi, picks)
+            c['vm_colors_text'] = palette_mod.case_colors_text(pi, picks)
     all_cases = cases            # 종료 시각 감지는 만들지 않는 케이스의 시작 시각도 경계로 쓴다
     priors = {}
     base_info = {}               # 기준선 이름 → 대표 케이스 요약 (basedata.ensure)
@@ -770,7 +780,8 @@ def _build_docs(cases, meta, df, outdir, date, log, roles, include_unassigned, p
         dpath, k, text = report_case.build_case(dpath, {'id': c['id'], 'label': c.get('label', ''), 'host': c.get('host', ''),
                                               'start': cm['start'], 'end': cm['end'], 'group': c.get('group', ''),
                                               'end_auto': c.get('end_auto'), 'end_reason': c.get('end_reason', ''), 'vm_ends': c.get('vm_ends'),
-                                              'margin_s': c.get('margin_s', 0),
+                                              'margin_s': c.get('margin_s', 0), 'vm_colors': c.get('vm_colors'),
+                                              'roles': c.get('roles'), 'roles_auto': c.get('roles_auto'),
                                               'collection_issues': c.get('collection_issues', []),
                                               'collection_check': c.get('collection_check', '')},
                                       df[df['case'] == c['id']], os.path.join(outdir, 'charts', _safe(c['id'])), date, log,
@@ -778,7 +789,7 @@ def _build_docs(cases, meta, df, outdir, date, log, roles, include_unassigned, p
                                       palette=pal, chart_width_cm=width_cm, pool=pool, phase=c.get('phase'),
                                       jobs=c.get('jobs'), tat_base=c.get('tat_bases') or tat_base, ref=c.get('_ref'), base=c.get('_bases'))
         out.append((dpath, k, text))
-        log(f'[문서] {c["id"]}: 그래프 {k}장')
+        log(f'[문서] {c["id"]}: 그래프 {k}장' + (f' · VM 색 {c["vm_colors_text"]}' if c.get('vm_colors_text') else ''))
     return out
 
 

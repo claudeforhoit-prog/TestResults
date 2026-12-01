@@ -83,3 +83,41 @@ def palette_index(v):
 
 def palette_colors(i):
     return PALETTES[i][1]
+
+
+# 케이스 문서의 VM 색 지정 (사용자 지시 2026-12-01): 케이스마다 색 계열과, 그 계열에서 VM 1, VM 2, … 가 쓸 색을 고른다.
+# 저장 글: '<색 계열 이름>: 2, 3' (번호는 계열 안의 색 순서, 1부터). 번호가 없으면 그 계열의 1번 색부터. 빈 글이면 탭 3 의 기본 색 계열.
+def parse_case_colors(text):
+    """케이스 색 지정 글 → (계열 번호(0부터) 또는 None, 색 번호 목록(0부터)). 읽지 못하면 ValueError."""
+    t = str(text or '').strip()
+    if not t:
+        return None, []
+    name, _, nums = t.partition(':')
+    try:
+        pi = palette_index(name.strip())
+    except SystemExit:
+        raise ValueError(f'색 계열을 알 수 없음: {name.strip()}')
+    picks = []
+    for x in nums.replace(';', ',').split(','):
+        x = x.strip()
+        if not x:
+            continue
+        if not x.isdigit() or not 1 <= int(x) <= len(PALETTES[pi][1]):
+            raise ValueError(f'색 번호는 1 부터 {len(PALETTES[pi][1])} 까지: {x}')
+        if int(x) - 1 not in picks:
+            picks.append(int(x) - 1)
+    return pi, picks
+
+
+def case_colors_text(pi, picks):
+    if pi is None:
+        return ''
+    return PALETTES[pi][0] + (': ' + ', '.join(str(i + 1) for i in picks) if picks else '')
+
+
+def case_colors(pi, picks):
+    """VM 순서대로 쓸 색 목록: 고른 색을 먼저, 남은 VM 은 그 계열에서 아직 쓰지 않은 색을 순서대로."""
+    cols = PALETTES[pi][1]
+    order = list(picks) + [i for i in range(len(cols)) if i not in picks]
+    return [cols[i] for i in order]
+

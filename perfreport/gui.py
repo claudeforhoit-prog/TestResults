@@ -250,6 +250,83 @@ def base_label(b):
 
 
 BASE_SEP = ' + '
+NO_COLORS = '(탭 3 기본)'
+
+
+def pick_colors(root, current, title, on_ok):
+    """케이스 문서의 VM 색 지정 창: 색 계열을 고르고, 견본을 누른 순서대로 VM 1, VM 2, … 의 색이 된다(VM 순서 = 이름 순서).
+    다시 누르면 지정이 풀린다. 아무것도 누르지 않으면 그 계열의 1번 색부터. 확인을 누르면 on_ok(색 지정 글)."""
+    C = COLORS
+    try:
+        pi, picks = P.parse_case_colors(current)
+    except ValueError:
+        pi, picks = None, []
+    names = [NO_COLORS] + [n for n, _ in P.PALETTES]
+    win = tk.Toplevel(root)
+    win.title(title)
+    win.transient(root)
+    win.configure(bg=C['card'])
+    f = ttk.Frame(win, padding=14)
+    f.pack(fill='both', expand=True)
+    top = ttk.Frame(f)
+    top.pack(fill='x')
+    ttk.Label(top, text='색 계열').pack(side='left')
+    fam = tk.StringVar(value=names[0] if pi is None else P.PALETTES[pi][0])
+    ttk.Combobox(top, textvariable=fam, values=names, state='readonly', width=22).pack(side='left', padx=8)
+    ttk.Label(f, text='견본을 누른 순서대로 VM 1, VM 2, … 의 색이 된다 (VM 순서 = 이름 순서). 다시 누르면 풀린다.\n'
+                      '누르지 않은 VM 은 이 계열에서 아직 쓰지 않은 색을 순서대로 받는다.', style='Hint.TLabel', justify='left').pack(anchor='w', pady=(8, 6))
+    cv = tk.Canvas(f, width=8 * 62 + 4, height=74, bg=C['card'], highlightthickness=0)
+    cv.pack(anchor='w')
+    state = {'picks': list(picks)}
+
+    def draw(*_):
+        cv.delete('all')
+        if fam.get() == NO_COLORS:
+            cv.create_text(4, 30, anchor='w', text='탭 3 의 색 계열을 쓴다 (1번 색부터 VM 순서대로)', fill=C['mut'], font=(FONT, 10))
+            return
+        cols = P.palette_colors(P.palette_index(fam.get()))
+        for i, col in enumerate(cols[:8]):
+            x = 2 + i * 62
+            cv.create_rectangle(x, 22, x + 54, 56, fill=col, outline=C['ink'] if i in state['picks'] else C['mut'], width=3 if i in state['picks'] else 1, tags=(f's{i}',))
+            cv.create_text(x + 27, 66, text=f'{i + 1}번', fill=C['mut'], font=(FONT, 9))
+            if i in state['picks']:
+                cv.create_text(x + 27, 10, text=f'VM {state["picks"].index(i) + 1}', fill=C['ink'], font=(FONT, 10, 'bold'))
+
+    def click(e):
+        if fam.get() == NO_COLORS or not 22 <= e.y <= 56:
+            return
+        i = (e.x - 2) // 62
+        if 0 <= i < 8 and (e.x - 2) % 62 <= 54:
+            if i in state['picks']:
+                state['picks'].remove(i)
+            else:
+                state['picks'].append(i)
+            draw()
+
+    def fam_changed(*_):
+        state['picks'] = []
+        draw()
+
+    def result():
+        return '' if fam.get() == NO_COLORS else P.case_colors_text(P.palette_index(fam.get()), state['picks'])
+
+    def ok():
+        txt = result()
+        win.destroy()
+        on_ok(txt)
+
+    def clear():
+        state['picks'] = []
+        draw()
+    cv.bind('<Button-1>', click)
+    fam.trace_add('write', fam_changed)
+    bb = ttk.Frame(f)
+    bb.pack(fill='x', pady=(12, 0))
+    ttk.Button(bb, text='지정 지우기', command=clear).pack(side='left')
+    ttk.Button(bb, text='확인', style='Blue.TButton', command=ok).pack(side='right')
+    ttk.Button(bb, text='취소', command=win.destroy).pack(side='right', padx=6)
+    draw()
+    return {'win': win, 'fam': fam, 'state': state, 'click': click, 'ok': ok, 'result': result, 'draw': draw}
 
 
 def pick_bases(root, baselines, current, title, on_ok):
@@ -600,7 +677,7 @@ def build(root):
     bar2.pack(fill='x', pady=(0, 8))
     COLS = (('gen', '생성', 46, 'center'), ('id', '케이스명', 140, 'w'), ('label', '설명 (수정 가능)', 180, 'w'), ('group', '테스트 그룹', 90, 'w'),
             ('host', '호스트', 80, 'w'), ('start', '잡 시작', 135, 'w'), ('end', '잡 종료', 135, 'w'), ('vms', '포함할 VM (수정 가능)', 150, 'w'),
-            ('roles', 'VM 역할 (수정 가능)', 210, 'w'), ('base', '기준선 (TAT)', 170, 'w'), ('ref', '비교 기준 케이스', 190, 'w'))
+            ('roles', 'VM 역할 (수정 가능)', 210, 'w'), ('colors', '문서 색 (수정 가능)', 150, 'w'), ('base', '기준선 (TAT)', 170, 'w'), ('ref', '비교 기준 케이스', 190, 'w'))
     wrap = ttk.Frame(tab1)
     wrap.pack(fill='both', expand=True)
     tree = ttk.Treeview(wrap, columns=[c_[0] for c_ in COLS], show='headings', selectmode='extended')
@@ -617,7 +694,7 @@ def build(root):
     tree.grid(row=0, column=0, sticky='nsew')
     sy.grid(row=0, column=1, sticky='ns')
     sx.grid(row=1, column=0, sticky='we')
-    ttk.Label(tab1, text='생성 칸을 누르면 체크가 바뀐다. 설명 · 잡 종료 · 포함할 VM · VM 역할 · 기준선 · 비교 기준 케이스 칸은 두 번 눌러 고친다 (잡 종료를 비우면 자동 감지). 체크한 케이스만 리포트를 만든다. '
+    ttk.Label(tab1, text='생성 칸을 누르면 체크가 바뀐다. 설명 · 잡 종료 · 포함할 VM · VM 역할 · 문서 색 · 기준선 · 비교 기준 케이스 칸은 두 번 눌러 고친다 (잡 종료를 비우면 자동 감지). 체크한 케이스만 리포트를 만든다. '
                          '고친 내용은 자동 저장되고 원본 파일은 바꾸지 않는다.', style='Hint.TLabel').pack(anchor='w', pady=(6, 0))
     ttk.Label(tab1, textvariable=count_var, style='Hint.TLabel').pack(anchor='w')
 
@@ -639,7 +716,7 @@ def build(root):
             tree.insert('', 'end', iid=c_['id'], tags=('on' if r['gen'] else 'off',), values=(
                 '☑' if r['gen'] else '☐', c_['id'], r['label'], c_.get('group') or '', c_.get('host') or '',
                 f'{c_["start"]:%Y-%m-%d %H:%M:%S}', (r['end'] + ' (화면)') if r.get('end') else ('자동' if c_.get('end_auto') else f'{c_["end"]:%Y-%m-%d %H:%M:%S}'),
-                r['vms'], r.get('roles') or '(자동: 마지막 VM = SUB)', btxt, ref_text(r.get('ref', ''))))
+                r['vms'], r.get('roles') or '(자동: 마지막 VM = SUB)', r.get('colors') or NO_COLORS, btxt, ref_text(r.get('ref', ''))))
         if state['cases']:
             count_var.set(f'케이스 {len(state["cases"])}건 중 {n}건 생성 · 기준선 지정 {sum(1 for r in state["rows"].values() if any(base_by_name(n_) for n_ in row_bases(r)))}건')
 
@@ -673,6 +750,7 @@ def build(root):
             refs0 = RW.ref_patterns(c_.get('end_refs') or '')
             auto = RW.roles_text(RW.auto_roles(RW.listed_vms(c_.get('vms')), c_.get('host'), refs0)) or ';'.join(f'{p_}=MAIN' for p_ in refs0)
             state['rows'][c_['id']]['roles'] = str(o['roles']) if 'roles' in o else (c_.get('roles_text') or auto)
+            state['rows'][c_['id']]['colors'] = str(o.get('colors', ''))
         refresh_cases()
         cmp_sync()
         return True
@@ -699,6 +777,14 @@ def build(root):
                                        f'읽지 못한 부분: {", ".join(bad)}')
                 return
             state['rows'][iid]['roles'] = RW.roles_text(pairs)
+        elif key == 'colors':                    # 문서 색: '<색 계열 이름>: 2, 3' 또는 빈 글(탭 3 기본)
+            txt = '' if val.strip() == NO_COLORS else val.strip()
+            try:
+                txt = P.case_colors_text(*P.parse_case_colors(txt))
+            except ValueError as e:
+                messagebox.showwarning('문서 색', f'{e}\n예: 파랑 계열: 2, 3')
+                return
+            state['rows'][iid]['colors'] = txt
         elif key == 'ref':
             state['rows'][iid]['ref'] = '' if ref_key(val) == iid else ref_key(val)
         elif key == 'end':
@@ -736,6 +822,9 @@ def build(root):
             state['edit'] = edit_cell(tree, iid, col, None, cell_done)
         elif key == 'ref':
             state['edit'] = edit_cell(tree, iid, col, [x for x in ref_choices() if x != iid], cell_done)
+        elif key == 'colors':
+            state['pick'] = pick_colors(root, state['rows'][iid].get('colors', ''), f'{iid}: 케이스 문서의 VM 색 지정',
+                                        lambda txt: cell_done(iid, col, txt))
         elif key == 'base':
             state['pick'] = pick_bases(root, state['baselines'], row_bases(state['rows'][iid]), f'{iid}: 기준선 고르기 (여러 개 가능)',
                                        lambda names: cell_done(iid, col, names))
@@ -807,6 +896,21 @@ def build(root):
         refresh_cases()
         tree.selection_set([i for i in ids if tree.exists(i)])
 
+    def apply_colors():
+        """표에서 고른 케이스에 같은 문서 색 지정을 넣는다."""
+        ids = list(tree.selection())
+        if not ids:
+            messagebox.showinfo('문서 색 일괄 적용', '표에서 적용할 케이스를 먼저 고르십시오. (Shift · Ctrl 로 여러 줄 선택)')
+            return
+
+        def done(txt):
+            for cid in ids:
+                state['rows'][cid]['colors'] = txt
+            save_cases()
+            refresh_cases()
+            tree.selection_set([i for i in ids if tree.exists(i)])
+        state['pick'] = pick_colors(root, state['rows'][ids[0]].get('colors', ''), f'선택한 케이스 {len(ids)}건: 케이스 문서의 VM 색 지정', done)
+
     def apply_vms(all_rows):
         ids = [c_['id'] for c_ in state['cases']] if all_rows else list(tree.selection())
         if not ids:
@@ -844,6 +948,7 @@ def build(root):
     ttk.Button(bar4, text='선택한 케이스에 적용', style='Purple.TButton', command=lambda: apply_roles(False)).pack(side='left', padx=(4, 0))
     ttk.Label(bar4, text='예: vm01=MAIN;vm02=MAIN;vm03=SUB (서버 단독은 bm01=BM). MAIN · BM = TAT 측정 VM, SUB = 동시 실행 잡 VM. 이름에 그 글자가 든 VM 에 적용',
               style='Hint.TLabel').pack(side='left', padx=10)
+    ttk.Button(bar4, text='선택한 케이스에 문서 색 지정…', command=apply_colors).pack(side='right')
     ttk.Label(bar2, text='포함할 VM 일괄 적용').pack(side='left', padx=(0, 6))
     ttk.Entry(bar2, textvariable=vmf_var, width=30).pack(side='left')
     ttk.Button(bar2, text='전체 케이스에 적용', style='Purple.TButton', command=lambda: apply_vms(True)).pack(side='left', padx=(6, 0))
@@ -1750,6 +1855,7 @@ def build(root):
                   to_gb=to_gb.get(), to_gbps=to_gbps.get(), end_ref_vms=end_refs.get().strip(),
                   only=only, case_desc={cid: r['label'] for cid, r in state['rows'].items()}, case_baselines=bases,
                   case_roles={cid: r.get('roles', '') for cid, r in state['rows'].items()},
+                  case_colors={cid: r['colors'] for cid, r in state['rows'].items() if r.get('colors')},
                   case_vms={c_['id']: state['rows'][c_['id']]['vms'] for c_ in state['cases']      # 화면에서 고친 케이스만 (그대로면 파일의 VM 열 규칙)
                             if state['rows'][c_['id']]['vms'] and state['rows'][c_['id']]['vms'] != (c_.get('vms') or '')},
                   case_ends={cid: r['end'] for cid, r in state['rows'].items() if r.get('end')},
@@ -1849,7 +1955,7 @@ def build(root):
             'pal_var': pal_var, 'width_var': width_var, 'to_gb': to_gb, 'to_gbps': to_gbps, 'end_refs': end_refs, 'vm_inc': vm_inc,
             'html_var': html_var, 'gen_case': gen_case, 'gen_cmp': gen_cmp,
             'nb': nb, 'tabs': (tab1, tab2, tab3, tabc, tab4), 'tree': tree, 'btree': btree, 'ctree': ctree, 'mtree': mtree, 'bulk_var': bulk_var, 'set_bulk_bases': set_bulk_bases, 'set_cmp_bases': set_cmp_bases,
-            'load_cases': load_cases, 'set_gen': set_gen, 'apply_base': apply_base, 'apply_vms': apply_vms, 'apply_roles': apply_roles, 'role_var': role_var, 'vmf_var': vmf_var, 'cell_done': cell_done,
+            'load_cases': load_cases, 'set_gen': set_gen, 'apply_base': apply_base, 'apply_vms': apply_vms, 'apply_roles': apply_roles, 'role_var': role_var, 'apply_colors': apply_colors, 'vmf_var': vmf_var, 'cell_done': cell_done,
             'base_add': base_add, 'base_done': base_done, 'base_del': base_del, 'run_args': run_args, 'check': check,
             'refresh_cases': refresh_cases, 'count_var': count_var, 'apply_ref': apply_ref, 'ref_bulk': ref_bulk, 'ref_choices': ref_choices, 'pb_base': pb_base, 'pb_opt': pb_opt, 'pb_cmp': pb_cmp,
             'cmp': {'pal': cmp_pal, 'pal_pick': cmp_pal_pick, 'title': cmp_title, 'base': cmp_base, 'phase': cmp_phase, 'pcase': cmp_pcase, 'word': cmp_word, 'html': cmp_html,

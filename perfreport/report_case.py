@@ -376,7 +376,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
     units = df.drop_duplicates('metric').set_index('metric')['unit'].to_dict()
     systems = df.drop_duplicates('metric').set_index('metric')['source_system'].to_dict()
     st = analyze.stats_table(df)
-    pal = P.palette_colors(P.DEFAULT_PALETTE if palette is None else palette)
+    pal = case.get('vm_colors') or P.palette_colors(P.DEFAULT_PALETTE if palette is None else palette)      # 케이스에 지정한 VM 색이 있으면 그 색(VM 이름 순서)
     vm_color = {e: pal[i % len(pal)] for i, e in enumerate(ents)}       # 문서 안에서 VM 색 고정 (팔레트 색을 VM 순서대로)
     roles = R.restrict(roles or {}, present)[0]
     role_groups = [(r, R.members(roles, r)) for r in R.ROLES if R.members(roles, r)]

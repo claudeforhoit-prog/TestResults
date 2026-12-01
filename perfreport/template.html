@@ -33,6 +33,12 @@ h1{font-size:18px;margin:0}
 .list label{display:flex;gap:6px;align-items:center;padding:2px 0;cursor:pointer;font-size:13px}
 .list input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border);border-radius:4px;background:none;cursor:pointer;flex:0 0 26px}
 .sw{width:22px;height:0;border-top:3px solid;flex:0 0 22px}
+.swbtn{width:26px;height:16px;border:1px solid var(--border);border-radius:3px;padding:0;cursor:pointer;flex:0 0 26px}
+#swpop{position:absolute;z-index:50;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;padding:8px;box-shadow:0 4px 14px rgba(0,0,0,.18);font-size:12px}
+#swpop .row{display:flex;gap:5px;margin-top:6px}
+#swpop button.c{width:26px;height:22px;border:1px solid var(--border);border-radius:3px;padding:0;cursor:pointer}
+#swpop button.c.cur{outline:2px solid var(--text-primary);outline-offset:1px}
+#swpop button.auto{margin-top:8px;font-size:12px;cursor:pointer}
 .seg{display:flex;gap:4px;flex-wrap:wrap}
 .seg button,.btn{border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary);border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit;font-size:13px}
 .btn.small{padding:3px 8px;font-size:12px}
@@ -216,6 +222,25 @@ function palOf(cs){
   return casePal[cs];
 }
 function palColor(cs, i){ const {p, off} = palOf(cs), cs8 = PALETTES[p].c, c = cs8[(i + off) % cs8.length]; return st.dark ? lighten(c, 0.3) : c; }
+// 선 색 고르기: 그 케이스의 색 계열 8색 가운데 고른다. '자동' 은 지정을 지우고 VM 순서대로의 색으로 돌린다.
+function openSwatches(anchor, cs, k){
+  closeSwatches();
+  const {p} = palOf(cs), cols = PALETTES[p].c, cur = lineColor(k).toLowerCase();
+  const pop = document.createElement('div'); pop.id = 'swpop';
+  const shown = c => (st.dark ? lighten(c, 0.3) : c);
+  pop.innerHTML = `<div>${PALETTES[p].name} 에서 고르기</div><div class="row">`
+    + cols.map((c, i) => `<button class="c${shown(c).toLowerCase() === cur ? ' cur' : ''}" data-i="${i}" style="background:${shown(c)}" title="${i + 1}번 색"></button>`).join('')
+    + '</div><button class="auto">자동 (VM 순서대로)</button>';
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left + window.scrollX, window.scrollX + window.innerWidth - pop.offsetWidth - 8)) + 'px';
+  pop.style.top = (r.bottom + window.scrollY + 4) + 'px';
+  pop.querySelectorAll('button.c').forEach(b => b.onclick = () => { const u = userColors(); u['line:' + k] = shown(cols[+b.dataset.i]); saveColors(u); closeSwatches(); renderVms(); recolor(); });
+  pop.querySelector('button.auto').onclick = () => { const u = userColors(); delete u['line:' + k]; saveColors(u); closeSwatches(); renderVms(); recolor(); };
+  pop.onclick = e => e.stopPropagation();
+  setTimeout(() => document.addEventListener('click', closeSwatches, {once: true}), 0);
+}
+function closeSwatches(){ const x = document.getElementById('swpop'); if (x) x.remove(); }
 function lineColor(k){
   const u = userColors();
   if (u['line:' + k]) return u['line:' + k];
@@ -320,9 +345,9 @@ function renderVms(){
     (caseVms[c.id] || []).filter(v => v.entity.toLowerCase().includes(q)).forEach(v => {
       const k = lineKey(c.id, v), on = st.sel.has(k);
       const row = document.createElement('div'); row.className = 'vmrow';
-      row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''} title="선 추가 · 해제"><input type="color" value="${lineColor(k)}" title="이 선의 색 변경" style="visibility:${on ? 'visible' : 'hidden'}"><button class="vmname" title="이 케이스에서 이 VM 만 보기">${v.entity}</button>`;
+      row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''} title="선 추가 · 해제"><button class="swbtn" title="이 선의 색 변경 (이 케이스의 색 계열에서 고른다)" style="background:${lineColor(k)};visibility:${on ? 'visible' : 'hidden'}"></button><button class="vmname" title="이 케이스에서 이 VM 만 보기">${v.entity}</button>`;
       row.querySelector('input[type=checkbox]').onchange = e => { if (e.target.checked) addLine(k); else removeLine(k); renderVms(); draw(true); };
-      row.querySelector('input[type=color]').oninput = e => { const u = userColors(); u['line:' + k] = e.target.value; saveColors(u); recolor(); };
+      row.querySelector('.swbtn').onclick = e => { e.stopPropagation(); openSwatches(e.target, c.id, k); };
       row.querySelector('.vmname').onclick = () => {        // 이 케이스의 선택만 이 VM 하나로 바꾼다. 다른 케이스의 선택은 그대로 둔다.
         (caseVms[c.id] || []).forEach(x => { const xk = lineKey(c.id, x); if (xk !== k) removeLine(xk); }); addLine(k); renderVms(); draw(true);
       };

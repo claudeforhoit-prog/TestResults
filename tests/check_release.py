@@ -121,6 +121,19 @@ def unit_checks(tmp):
     tpl = open(os.path.join(APP_DIR, 'perfreport', 'template.html'), encoding='utf-8').read()
     check('HTML: 지표 표시 형식(시계열 · 막대 · 표)과 막대의 값 선택', all(k in tpl for k in ('id="formSeg"', 'id="valSeg"', 'function drawStat', 'function formRow')))
     check('HTML: 첫 번째 선 대비 차이 열 없음, 차이 기준 기본 비교 안 함', '첫 번째 선' not in tpl and '(비교 안 함)' in tpl)
+    from perfreport import palette as _P
+    pi_, pk_ = _P.parse_case_colors('파랑 계열: 2, 3')
+    cc_ = _P.case_colors(pi_, pk_)
+    bad_ = False
+    try:
+        _P.parse_case_colors('파랑 계열: 9')
+    except ValueError:
+        bad_ = True
+    check('문서 색 지정: 고른 색이 VM 1, VM 2 순서로 먼저, 남은 VM 은 그 계열의 쓰지 않은 색',
+          cc_[:3] == [_P.PALETTES[0][1][1], _P.PALETTES[0][1][2], _P.PALETTES[0][1][0]] and len(set(cc_)) == 8
+          and _P.case_colors_text(pi_, pk_) == '파랑 계열: 2, 3' and _P.parse_case_colors('') == (None, []) and bad_, str(cc_[:3]))
+    check('HTML: 선 색은 그 케이스의 색 계열 8색에서 고름 (자유 색상표 없음)',
+          'type="color"' not in tpl and all(k in tpl for k in ('function openSwatches', 'class="swbtn"', 'button.auto')))
     check('HTML: 잡 결과 그래프에 Degradation 막대그래프(기준선마다 1장 · 한 장에 나란히)',
           all(k in tpl for k in ('id="optDeg"', 'id="degForm"', 'function drawDeg', 'id="degbox"', "st.degForm === 'group'")))
 
