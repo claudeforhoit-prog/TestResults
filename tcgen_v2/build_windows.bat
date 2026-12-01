@@ -33,7 +33,7 @@ if defined OLD (
   echo       Kept them in %KEEP%. The new tcgen2.exe copies them to the data folder when it starts.
 )
 echo [5/5] Building executable
-%PY% -m PyInstaller --noconfirm --windowed --name tcgen2 tcgen_app.py || goto :err
+%PY% -m PyInstaller --noconfirm --windowed --name tcgen2 --icon icon\tcgen2.ico tcgen_app.py || goto :err
 if defined OLD xcopy /E /I /Y /Q %KEEP% dist\tcgen2 >nul
 copy /Y README.md dist\tcgen2\ >nul
 copy /Y run_gui.bat dist\tcgen2\ >nul

@@ -75,7 +75,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.18"
+VERSION = "2.19"
 VMFS_ROOT = os.environ.get("TCGEN_VMFS_ROOT", "/vmfs/volumes")
 TMP = os.environ.get("TCGEN_TMP", "/tmp/tcgen")
 POLL = float(os.environ.get("TCGEN_POLL_SEC", "5"))

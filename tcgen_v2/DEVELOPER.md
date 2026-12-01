@@ -83,6 +83,7 @@ jump/ 의 파일을 고쳤으면 python tools/make_payload.py 를 실행해라.
 | `tools/make_payload.py` | `jump/` 의 두 파일을 `tcgen_payload.py` 로 옮긴다. `--check` 는 같은지만 확인한다 |
 | `tools/release_diff.py` | 올리기 전에 이전 판과 비교해 빠진 화면 칸, 화면 글자, 설정 키, plan 줄 종류, 0절의 결정 번호를 보인다(7절 8번) |
 | `run_gui.bat`, `build_windows.bat` | 실행, Windows 실행 파일 빌드(PyInstaller). ASCII, CR+LF 로 저장한다 |
+| `icon/tcgen2.ico`, `icon/make_icon.py` | exe 아이콘(v2.19, 사용자 요청 2026-12-01 "성능리포트생성기랑 아이콘 똑같으니까 헤깔림"). 창 아이콘은 같은 그림의 64px PNG 를 `tcgen_app.py` 의 `ICON_PNG`(base64)로 넣고 `set_icon` 이 붙인다. `make_icon.py` 는 Pillow 로 아이콘을 다시 그릴 때만 쓰는 개발용 도구다(프로그램 실행에는 쓰지 않음). 그림을 바꾸면 `ICON_PNG` 도 바꾼다 |
 | `tests/` | 6절 |
 
 Python 표준 라이브러리만 쓴다. 추가 패키지를 넣지 않는다. PC 쪽 코드(`tcgen_core.py`, `tcgen_app.py`, `tcgen_payload.py`)는 Python 3.8 에서 동작해야 한다.

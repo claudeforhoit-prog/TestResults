@@ -20,6 +20,68 @@ from tkinter import filedialog, messagebox, ttk
 import tcgen_core as core
 
 TITLE = "테스트 실행 명령 생성기 v%s" % core.VERSION
+# 창 아이콘(64x64 PNG). 성능 리포트 생성기와 구분되게 짙은 남색 바탕의 초록 '>_' 와 주황 시계(사용자 요청 2026-12-01
+# "성능리포트생성기랑 아이콘 똑같으니까 헤깔림"). 만드는 곳: icon/make_icon.py. exe 아이콘은 build_windows.bat 의 --icon icon/tcgen2.ico
+ICON_PNG = (
+    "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"
+)
+
+
+def set_icon(root):
+    """창과 작업 표시줄의 아이콘을 명령 생성기 아이콘으로 바꾼다. 읽지 못하면 기본 아이콘 그대로 둔다."""
+    try:
+        img = tk.PhotoImage(data=ICON_PNG)
+        root.iconphoto(True, img)
+        root._tcgen_icon = img              # 이미지가 지워지지 않게 붙잡아 둔다
+    except tk.TclError:
+        pass
 NONE_JOB = core.NONE_JOB
 MODE_LABELS = {"seq": "순서 실행", "time": "시각 지정"}
 SEQ_HIDE = ("interval", "start", "mon_start")      # 순서 실행에서 숨기는 탭 4 열. 모니터링 중지 칸은 보인다(사용자 결정 2026-11-09)
@@ -3862,6 +3924,7 @@ class App(object):
 def main():
     enable_dpi_awareness()
     root = tk.Tk()
+    set_icon(root)
     App(root)
     root.mainloop()
 
