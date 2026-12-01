@@ -48,7 +48,7 @@ def ref_match(name, refs):
 
 
 def tat_sets(tat_jobs, start, hosts=None, until=None):
-    """케이스 잡 시작 앞뒤 2분 안에 시작한 세트(같은 잡 종류 · 같은 VM, 시작 10초 안). VM 마다 실행 시간이 가장 긴 세트 1개.
+    """케이스 잡 시작 앞뒤 2분 안에 시작한 세트(같은 잡 종류 · 같은 VM, 시작 10초 안). VM · 잡 종류마다 첫 세트. 한 VM 에 잡 종류가 여럿이면 실행 시간이 가장 긴 종류의 세트 1개.
     반환: {VM: {'code', 'jobs', 'mean', 'end'}}. hosts 를 주면 그 VM(짧은 이름)만."""
     near = [j for j in tat_jobs or [] if abs((j['start'] - pd.Timestamp(start)).total_seconds()) <= START_MATCH_S
             and (hosts is None or j['host'].lower().split('.')[0] in hosts)]
@@ -76,7 +76,7 @@ def tat_sets(tat_jobs, start, hosts=None, until=None):
 
 def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
     """종료 시각 자동 감지. 반환: (종료 시각 또는 None, 설명, {VM: 종료 시각}, TAT 측정 VM 목록).
-    1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 2분 안에 시작한 가장 긴 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
+    1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 2분 안에 시작한 첫 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
       refs(종료 기준 VM)를 주면 그 VM 들만, 없으면 세트 평균 실행 시간이 가장 긴 세트의 50% 이상인 VM 들(짧은 동시 실행 잡의 VM 은 뺀다).
       케이스 종료 = 그 VM 들의 종료 가운데 가장 늦은 시각. VM 마다의 종료 시각도 돌려준다.
     2순위 CPU 사용률: TAT 원장에 기준 VM 의 잡이 없으면 VM 마다 CPU 사용률이 기준값 아래로 10분 이상 이어지기 시작한 분(_cpu_end).
@@ -121,7 +121,7 @@ def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
         end = max(vm_ends.values())
         late = max(vm_ends, key=vm_ends.get)
         cpu_end, _ = _cpu_end(df, start)
-        why = (f'잡 TAT 원장: {who} 의 TAT 측정 세트(케이스 시작 때 시작한 가장 긴 세트) 종료 가운데 가장 늦은 {late} 의 마지막 잡 종료'
+        why = (f'잡 TAT 원장: {who} 의 TAT 측정 세트(케이스 시작 때 시작한 첫 세트) 종료 가운데 가장 늦은 {late} 의 마지막 잡 종료'
                + (f' · CPU 사용률 기준 유휴 시작 {cpu_end:%Y-%m-%d %H:%M:%S}' if cpu_end is not None else ''))
         return end, why + ((' · ' + ' · '.join(notes)) if notes else ''), \
             {k: f'{t:%Y-%m-%d %H:%M:%S}' for k, t in vm_ends.items()}, sorted(h.lower().split('.')[0] for h in sets)

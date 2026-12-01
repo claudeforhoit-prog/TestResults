@@ -11,7 +11,7 @@
 
 잡 구분 (VM 이름이 아니라 기록 내용으로 판단)
   - 세트 = 같은 Job_code · 같은 hostname 에서 시작 시각이 10초 안인 잡 묶음.
-  - TAT 측정 잡 = VM(Job_code · hostname)마다, 케이스 잡 시작 시각 앞뒤 2분 안에 시작한 세트 가운데 잡 elapsed 평균이 가장 긴 세트.
+  - TAT 측정 잡 = VM(Job_code · hostname)마다, 케이스 잡 시작 시각 앞뒤 2분 안에 시작한 세트 가운데 가장 먼저 시작한 세트(첫 세트).
     판정은 TAT 로그의 기록만 쓴다: 케이스의 잡 종료 시각 · 실행 구간 길이(자동 감지 포함)는 쓰지 않는다. 빨리 끝난 세트도 TAT 측정 잡이다.
     종료 기준 VM 을 정하지 않은 케이스는 잡 elapsed 평균이 가장 긴 세트의 50% 이상인 VM 만 본다(짧은 잡을 반복하는 동시 실행 잡의 VM 제외).
     TAT = 그 세트 잡들의 elapsed 평균.
@@ -135,7 +135,7 @@ def classify(case, jobs):
         return None
     cs, ce = pd.Timestamp(case['start']), pd.Timestamp(case['end'])
     by = _sets(jobs)
-    # TAT 측정 잡: VM(잡 종류 · hostname)마다 케이스 시작 ±2분에 시작한 세트 가운데 가장 긴 세트. 기록만으로 판정한다(케이스 종료 시각을 쓰지 않는다).
+    # TAT 측정 잡: VM(잡 종류 · hostname)마다 케이스 시작 ±2분에 시작한 세트 가운데 첫 세트. 기록만으로 판정한다(케이스 종료 시각을 쓰지 않는다).
     # 같은 잡을 VM 두 대에서 실행하면 TAT 측정 잡이 둘이 되고, TAT 도 VM 마다 따로 낸다.
     picked, means = {}, {}
     allow = {str(h).lower() for h in case.get('tat_vms') or []}     # 종료 기준 VM(또는 자동으로 고른 TAT 측정 VM)만 TAT 측정 잡 대상
@@ -143,12 +143,11 @@ def classify(case, jobs):
         if allow and str(k[1]).lower().split('.')[0] not in allow:
             continue
         best = None
-        for i, st in enumerate(sets):
+        for i, st in enumerate(sets):               # sets 는 시작 순서: 조건에 맞는 첫 세트를 쓴다 (세트 길이로 고르지 않는다)
             if abs((st[0]['start'] - cs).total_seconds()) > MATCH_S:
                 continue
-            m = statistics.mean(j['elapsed'] for j in st)
-            if best is None or m > best[0]:
-                best = (m, i)
+            best = (statistics.mean(j['elapsed'] for j in st), i)
+            break
         if best:
             picked[k] = best[1]
             means[k] = best[0]
@@ -280,7 +279,7 @@ def assign(cases, jobs, log=print):
             + (' · '.join(f'TAT 측정 잡 {m["label"]} ({", ".join(m["hosts"])}) {len(m["jobs"])}개 평균 {m["tat"]:,.2f} s' for m in r['mains'])
                or 'TAT 측정 잡 없음')
             + ''.join(f' · 동시 실행 잡 {g["label"]} {g["sets"]}세트(기준 구간 중 시작 {g["sets_in_window"]}회)' for g in r['conc'])
-            + (f' · TAT 측정 잡 대상 VM: {", ".join(c["tat_vms"])} (종료 기준 VM 또는 케이스 시작 때 시작한 가장 긴 세트의 VM)' if c.get('tat_vms') else
+            + (f' · TAT 측정 잡 대상 VM: {", ".join(c["tat_vms"])} (종료 기준 VM 또는 케이스 시작 때 시작한 세트의 TAT 가 가장 긴 VM 의 50% 이상인 VM)' if c.get('tat_vms') else
                ' · TAT 측정 잡 판정: 케이스 시작 ±2분에 시작한 세트 (종료 기준 VM 미지정: 가장 긴 세트의 50% 이상인 VM 만)'))
 
 

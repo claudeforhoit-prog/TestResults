@@ -205,6 +205,10 @@ def unit_checks(tmp):
     cq = jobs.classify({'id': 'Q', 'start': t0, 'end': t0 + pd.Timedelta(hours=10)}, quick)
     check('잡: 빨리 끝난 세트도 TAT 측정 잡 (케이스 종료 시각을 판정에 쓰지 않음)',
           bool(cq) and len(cq['mains']) == 1 and cq['mains'][0]['tat'] == 901.5, str(cq and cq['mains']))
+    two = quick + [dict(j, info=f'simb_{k + 1}_of_4', start=j['start'] + pd.Timedelta(seconds=60), end=j['start'] + pd.Timedelta(seconds=60 + 5000), elapsed=5000.0)
+                   for k, j in enumerate(quick)]
+    c2 = jobs.classify({'id': 'Q2', 'start': t0, 'end': t0 + pd.Timedelta(hours=10)}, two)
+    check('잡: 세트가 2개 이상이면 첫 세트로 TAT (길이로 고르지 않음)', bool(c2) and c2['mains'][0]['tat'] == 901.5 and c2['mains'][0]['other_sets'] == 1, str(c2 and c2['mains']))
     late = [dict(j, start=j['start'] + pd.Timedelta(minutes=30), end=j['end'] + pd.Timedelta(minutes=30)) for j in quick]
     cl = jobs.classify({'id': 'L', 'start': t0, 'end': t0 + pd.Timedelta(hours=10)}, late)
     check('잡: 케이스 시작 ±2분 밖에서 시작한 세트는 TAT 측정 잡이 아님 (시작 기준 유지)', not (cl and cl['mains']), str(cl and cl['mains']))
