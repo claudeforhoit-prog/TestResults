@@ -141,6 +141,11 @@ td:nth-child(-n+3),th:nth-child(-n+3){text-align:left}
   <span>잡 결과 그래프:</span>
   <label id="optPhaseWrap" hidden><input type="checkbox" id="optPhase" checked> phase 누적 막대</label>
   <label id="optTatWrap" hidden><input type="checkbox" id="optTat"> TAT</label>
+  <label id="optDegWrap" hidden><input type="checkbox" id="optDeg"> Degradation</label>
+  <select id="degForm" hidden title="Degradation 막대그래프의 형식">
+    <option value="base">기준선마다 그래프 1장</option>
+    <option value="group">한 장에 기준선 나란히</option>
+  </select>
   <label id="optConcWrap" hidden><input type="checkbox" id="optConc"> 동시 실행 잡 평균 elapsed</label>
   <label id="optSetsWrap" hidden><input type="checkbox" id="optSets"> 동시 실행 잡 세트별 elapsed</label>
 </div>
@@ -148,6 +153,7 @@ td:nth-child(-n+3),th:nth-child(-n+3){text-align:left}
 <div class="legend" id="legend"></div>
 <main>
   <div id="tatbox"></div>
+  <div id="degbox"></div>
   <div id="phasebox"></div>
   <div id="concbox"></div>
   <div id="setsbox"></div>
@@ -175,7 +181,7 @@ const MAX_METRICS = 6;
 const st = {tcs: [], sel: new Set(), metrics: [], view: 'one', x: 'sec', dark: false, bin: 'auto',
             drag: 'zoom', linkY: false, xr: null, yr: {}, phaseBand: false,
             form: 'line', val: 'mean', mform: {},     // 지표 표시 형식(시계열 · 막대 · 표)과 막대의 값. mform: 지표마다 따로 정한 것
-            opt: {phase: true, tat: false, conc: false, sets: false}};
+            opt: {phase: true, tat: false, deg: false, conc: false, sets: false}, degForm: 'base'};
 const PH = D.phases || {};      // 케이스별 phase 요약 (리포트 생성기 phase.py): stages · bands · total · load · jobs
 const JB = D.jobs || {};        // 케이스별 잡 정리 (리포트 생성기 jobs.py): main (TAT 측정 잡) · conc (동시 실행 잡)
 let plots = [];        // [{key, div, data: [{x:[], y:[]}], hs, vs}]
@@ -495,6 +501,51 @@ function drawTat(cfg){
   document.getElementById('tatbox').append(t, w);
 }
 
+// Degradation: 케이스(VM)마다 기준선 대비 TAT Degradation (%). 형식은 기준선마다 그래프 1장, 또는 한 장에 기준선별 막대를 나란히.
+// 값이 음수(기준선보다 빠름)일 수 있어 0 선을 두고 위아래로 그린다. 기준선은 케이스마다 고른 기준선(탭 1)이다.
+function drawDeg(cfg){
+  const box = document.getElementById('degbox'); box.innerHTML = '';
+  if (!st.opt.deg) return;
+  const items = [];
+  D.cases.filter(c => st.tcs.includes(c.id) && JB[c.id]).forEach(c => (JB[c.id].mains || []).forEach(m => items.push({c, m})));
+  const basesOf = id => { const v = (D.tatBases || {})[id] || D.tatBase; return (Array.isArray(v) ? v : (v ? [v] : [])).filter(b => b && b.value > 0); };
+  const bname = b => b.name || b.note || '기준선';
+  const key = b => bname(b) + '=' + b.value;
+  const multi = items.some(o => (JB[o.c.id].mains || []).length > 1);
+  const rows = items.map(o => ({id: multi ? `${o.c.id} · ${o.m.label}` : o.c.id, tat: o.m.tat, bs: basesOf(o.c.id)}));
+  const bases = []; rows.forEach(r => r.bs.forEach(b => { if (!bases.some(x => key(x) === key(b))) bases.push(b); }));
+  if (!bases.length) return;
+  const JC = D.jobColors, deg = (y, b) => (y - b.value) / b.value * 100;
+  const txt = v => (v >= 0 ? '+' : '') + v.toFixed(2);
+  const ink = st.dark ? css('--text-primary') : JC.ink;
+  const plot = (title, traces, extra) => {
+    const t = document.createElement('div'); t.className = 'ptitle'; t.textContent = title;
+    const div = document.createElement('div'); div.style.height = '400px'; box.append(t, div);
+    const ys = traces.flatMap(tr => tr.y), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), span = (hi - lo) || 1;
+    const L = jobLayout('Degradation (%)', 1, {bargap: 0.45, ...extra});
+    L.yaxis.range = [lo - span * 0.15, hi + span * 0.15]; L.yaxis.tickformat = '';
+    L.shapes = [{type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0, y1: 0, line: {color: css('--border'), width: 1.2}}];
+    Plotly.newPlot(div, traces, L, cfg);
+  };
+  if (st.degForm === 'group'){                      // 한 장: 케이스마다 기준선별 막대를 나란히, 범례로 기준선 구분
+    const cols = JC.cases || [JC.conc];
+    const traces = bases.map((b, k) => { const rs = rows.filter(r => r.bs.some(x => key(x) === key(b)));
+      return {type: 'bar', name: `기준선 ${bname(b)} (${f2(b.value)} s)`, x: rs.map(r => r.id), y: rs.map(r => n2(deg(r.tat, b))),
+              marker: {color: cols[(2 + 2 * k) % cols.length]}, text: rs.map(r => txt(deg(r.tat, b))), textposition: 'outside', cliponaxis: false,
+              textfont: {color: ink}, hovertemplate: `%{x}<br>Degradation %{y:+.2f}% (기준선 ${bname(b)} ${f2(b.value)} s)<extra></extra>`}; });
+    plot('그림. 기준선 대비 Degradation (케이스 · VM 마다 기준선별 막대)', traces, {barmode: 'group', showlegend: true, legend: {orientation: 'h', y: 1.12, font: {color: css('--text-secondary')}}});
+  } else {                                           // 기준선마다 그래프 1장
+    bases.forEach(b => { const rs = rows.filter(r => r.bs.some(x => key(x) === key(b)));
+      plot(`그림. 기준선 ${bname(b)} 대비 Degradation (기준선 TAT ${f2(b.value)} s)`,
+           [{type: 'bar', x: rs.map(r => r.id), y: rs.map(r => n2(deg(r.tat, b))), marker: {color: JC.tat}, text: rs.map(r => txt(deg(r.tat, b))),
+             textposition: 'outside', cliponaxis: false, textfont: {color: ink},
+             customdata: rs.map(r => f2(r.tat)), hovertemplate: '%{x}<br>Degradation %{y:+.2f}% (TAT %{customdata} s)<extra></extra>'}], {showlegend: false}); });
+  }
+  const note = document.createElement('div'); note.className = 'sub';
+  note.textContent = 'Degradation = (TAT − 기준선 TAT) ÷ 기준선 TAT × 100, 양수는 기준선 대비 TAT 증가. 기준선은 케이스마다 고른 기준선.';
+  box.append(note);
+}
+
 // 동시 실행 잡 평균 elapsed: 케이스 · 잡 종류마다 막대 1개, 막대 위에 기준 구간 중 시작한 세트 수
 function concItems(){
   const out = [];
@@ -742,7 +793,7 @@ function draw(keepRange){
   const box = document.getElementById('plots'); box.innerHTML = ''; box.classList.remove('grid'); plots = [];
   if (!keepRange) { st.yr = {}; }
   const jcfg = {responsive: true, displaylogo: false, showTips: false, modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d']};
-  drawTat(jcfg); drawPhase(jcfg); drawConc(jcfg); drawSets(jcfg);      // 문서와 같은 순서: TAT → phase → 동시 실행 잡
+  drawTat(jcfg); drawDeg(jcfg); drawPhase(jcfg); drawConc(jcfg); drawSets(jcfg);      // 문서와 같은 순서: TAT → phase → 동시 실행 잡
   if (!st.tcs.length) { note('비교할 케이스를 목록에서 선택하십시오.'); document.getElementById('legend').innerHTML = ''; drawStats(); return; }
   if (!st.metrics.length) { note(D.metrics.length ? '지표를 하나 이상 선택하십시오.' : '지표 데이터 없음: TAT 로그와 phase 로그의 결과만 표시 (위 잡 결과 그래프)'); document.getElementById('legend').innerHTML = ''; drawStats(); return; }
   const warn = [];
@@ -857,11 +908,16 @@ document.getElementById('linkY').onchange = e => { st.linkY = e.target.checked; 
 if (Object.keys(PH).length) document.getElementById('phaseBandWrap').hidden = false;
 { // 잡 결과 그래프 선택: 데이터가 있는 항목만 보인다. phase 누적 막대는 기본 켬, 나머지는 켤 때만 그린다
   const anyMain = Object.values(JB).some(j => (j.mains || []).length), anyConc = Object.values(JB).some(j => (j.conc || []).length);
-  const show = {optPhaseWrap: Object.keys(PH).length > 0, optTatWrap: anyMain, optConcWrap: anyConc, optSetsWrap: anyConc};
+  const baseOf = id => { const v = (D.tatBases || {})[id] || D.tatBase; return (Array.isArray(v) ? v : (v ? [v] : [])).some(b => b && b.value > 0); };
+  const anyDeg = D.cases.some(c => JB[c.id] && (JB[c.id].mains || []).length && baseOf(c.id));     // TAT 와 기준선이 둘 다 있는 케이스가 있을 때만
+  const show = {optPhaseWrap: Object.keys(PH).length > 0, optTatWrap: anyMain, optDegWrap: anyDeg, optConcWrap: anyConc, optSetsWrap: anyConc};
   Object.entries(show).forEach(([id, on]) => { document.getElementById(id).hidden = !on; });
   document.getElementById('jobOpts').hidden = !Object.values(show).some(Boolean);
-  [['optPhase', 'phase'], ['optTat', 'tat'], ['optConc', 'conc'], ['optSets', 'sets']].forEach(([id, k]) => {
-    document.getElementById(id).onchange = e => { st.opt[k] = e.target.checked; draw(true); };
+  document.getElementById('degForm').onchange = e => { st.degForm = e.target.value; draw(true); };
+  [['optPhase', 'phase'], ['optTat', 'tat'], ['optDeg', 'deg'], ['optConc', 'conc'], ['optSets', 'sets']].forEach(([id, k]) => {
+    document.getElementById(id).onchange = e => { st.opt[k] = e.target.checked;
+      if (k === 'deg') document.getElementById('degForm').hidden = !e.target.checked;      // 형식 목록은 Degradation 을 켰을 때만 보인다
+      draw(true); };
   });
 }
 document.getElementById('phaseBand').onchange = e => { st.phaseBand = e.target.checked; draw(true); };

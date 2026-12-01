@@ -121,6 +121,8 @@ def unit_checks(tmp):
     tpl = open(os.path.join(APP_DIR, 'perfreport', 'template.html'), encoding='utf-8').read()
     check('HTML: 지표 표시 형식(시계열 · 막대 · 표)과 막대의 값 선택', all(k in tpl for k in ('id="formSeg"', 'id="valSeg"', 'function drawStat', 'function formRow')))
     check('HTML: 첫 번째 선 대비 차이 열 없음, 차이 기준 기본 비교 안 함', '첫 번째 선' not in tpl and '(비교 안 함)' in tpl)
+    check('HTML: 잡 결과 그래프에 Degradation 막대그래프(기준선마다 1장 · 한 장에 나란히)',
+          all(k in tpl for k in ('id="optDeg"', 'id="degForm"', 'function drawDeg', 'id="degbox"', "st.degForm === 'group'")))
 
     # 요약 파일 저장: 다른 프로그램(백신 · DRM)이 파일을 잡고 있어 바꿔치기가 실패하는 경우
     from perfreport import summary as SMm
