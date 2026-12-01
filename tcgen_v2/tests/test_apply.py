@@ -562,7 +562,7 @@ class CatApplyTests(unittest.TestCase):
     def test_catset_applies_and_reads_back(self):
         spec = "w 15\nreserve\nmask 0 0x1\nmask 1 0x7fff\nmask 2 0x1\ntag esx01ev01 1 1\ntag esx01ev02 2 2\n"
         res, lines = self.apply(["catset"], spec)
-        self.assertEqual(res, "catset ok: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged")
+        self.assertEqual(res, "catset ok: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged, 14 change(s)")
         for i in (0, 1):
             self.assertEqual(self.e.cat_masks("esx01", i), {0: "0x1", 1: "0x7fff", 2: "0x1"})
         self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 1/1x8", "esx01ev02 8 2/2x8"])
@@ -571,9 +571,25 @@ class CatApplyTests(unittest.TestCase):
         self.assertTrue(res.startswith("catset ok"), "이미 예약된 번호는 다시 예약하지 않음: %s" % res)
         restore = "mask 0 0x7fff\nmask 1 0x1fff\nmask 2 0x1fff\nretag 1/1 0/0\nretag 2/2 0/0\n"
         res, lines = self.apply(["catset"], restore)
-        self.assertEqual(res, "catset ok: 2 LLC instance(s), 3 mask(s), 0 VM(s) tagged")
+        self.assertTrue(res.startswith("catset ok: 2 LLC instance(s), 3 mask(s), 0 VM(s) tagged, "), res)
         self.assertEqual(self.e.cat_masks("esx01", 1), {0: "0x7fff", 1: "0x1fff", 2: "0x1fff"})
         self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 0/0x8", "esx01ev02 8 0/0x8"], "원복값으로 다시 붙임")
+
+    def test_catset_none_releases_the_reservation_only_when_set(self):
+        """CAT none (v2.18, 사용자 결정 2026-12-01 "미적용일 때 먼저 적용 조건확인하고 적용돼있으면 미적용으로 에약값 까지 돌려야지"):
+        적용돼 있으면 마스크, vCPU 번호를 되돌리고 rmID, closID 1, 2 예약을 푼다. 적용돼 있지 않으면 아무것도 쓰지 않는다."""
+        none = "w 15\nunreserve\nmask 0 0x7fff\nmask 1 0x1fff\nmask 2 0x1fff\nretag 1/1 0/0\nretag 2/2 0/0\n"
+        res, lines = self.apply(["catset"], none)
+        self.assertTrue(res.endswith("no change (the host was already so)"), res)
+        self.assertEqual(self.calls("vsish -e set"), [], "적용돼 있지 않으면 쓰지 않음")
+        self.apply(["catset"], "w 15\nreserve\nmask 0 0x1\nmask 1 0x7fff\nmask 2 0x1\ntag esx01ev01 1 1\ntag esx01ev02 2 2\n")
+        res, lines = self.apply(["catset"], none)
+        self.assertTrue(res.startswith("catset ok") and "change(s)" in res, res)
+        masks = self.cat_lines(lines, "TCGEN-CATMASK")
+        self.assertIn("0 1 0x1fff 0", masks, "closID 1 예약 해제")
+        self.assertIn("1 2 0x1fff 0", masks, "closID 2 예약 해제")
+        self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 0/0x8", "esx01ev02 8 0/0x8"])
+        self.assertTrue(any(x.endswith("rmID 1 released") for x in self.cat_lines(lines, "TCGEN-CATCHG")), lines)
 
     def test_catset_with_another_way_count_changes_nothing(self):
         self.e.set_cat("esx01", ways=16)

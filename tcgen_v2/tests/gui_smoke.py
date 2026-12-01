@@ -349,12 +349,13 @@ def main():
     check(c0["end_time"] == "", "자동 입력 시 비움")
     app.commit_case("c0", "end_time", "2030/01/15 11:40")
     t.start_edit("c0v2", col_of(t, "end_ref"))
-    check(c0["vms"][2]["end_ref"] is True and cell_of(t, "c0v2", "end_ref") == "기준", "VM 행 종료 기준 VM 칸을 두 번 누르면 지정")
+    check(c0["vms"][2]["end_ref"] is True and cell_of(t, "c0v2", "end_ref") == "MAIN", "VM 행 역할 칸을 두 번 누르면 자동 지정(SUB)에서 MAIN 으로 (%s)" % cell_of(t, "c0v2", "end_ref"))
+    check([v["end_ref"] for v in c0["vms"][:2]] == [True, True] and cell_of(t, "c0v0", "end_ref") == "MAIN", "한 번 누르면 자동 지정이던 다른 VM 의 역할도 지정 값으로 굳힘")
     t.start_edit("c0v2", col_of(t, "end_ref"))
-    check(c0["vms"][2]["end_ref"] is False and cell_of(t, "c0v2", "end_ref") == "", "다시 누르면 해제")
+    check(c0["vms"][2]["end_ref"] is False and cell_of(t, "c0v2", "end_ref") == "SUB", "다시 누르면 SUB (%s)" % cell_of(t, "c0v2", "end_ref"))
     t.start_edit("c0v2", col_of(t, "end_ref"))
     t.start_edit("c0", col_of(t, "end_ref"))
-    check(t.editor is None and cell_of(t, "c0", "end_ref") == "", "케이스 행 종료 기준 VM 칸은 고칠 수 없음")
+    check(t.editor is None and cell_of(t, "c0", "end_ref") == "", "케이스 행 역할 칸은 고칠 수 없음")
     saved = core.load_cases(BASE)[0]
     check(saved["desc"] == c0["desc"] and saved["group"] == "tuning" and saved["end_time"] == "2030-01-15 11:40:00"
           and saved["vms"][2]["end_ref"] is True, "리포트용 칸도 test_cases.json 에 자동 저장")
@@ -680,7 +681,7 @@ def main():
     ra = dict(zip(core.REPORT_HEADER, rrows[1]))
     check(ra["설명"] == "기준, 기본 설정 (THP never)" and ra["테스트 그룹"] == "tuning" and ra["호스트 이름"] == "esx01"
           and ra["잡 시작 시각"] == "2030-01-15 00:00:00" and ra["잡 종료 시각"] == "2030-01-15 11:40:00", "케이스 칸 %s" % ra)
-    check(ra["VM"] == "esx01ev01;esx01ev02;esx01ev03" and ra["종료 기준 VM"] == "esx01ev03", "VM, 종료 기준 VM 칸")
+    check(ra["VM"] == "esx01ev01;esx01ev02;esx01ev03" and ra["VM 역할"] == "esx01ev01=MAIN;esx01ev02=MAIN;esx01ev03=MAIN", "VM, VM 역할 칸 (%s)" % ra["VM 역할"])
     check(rrows[2][5] == "", "잡 종료를 비운 케이스는 빈칸 (리포트 생성기가 자동으로 정함)")
     check(core.load_config().get("report_dir") == os.path.dirname(REP), "저장 위치를 기억함")
     check("리포트용 CSV 저장" in app.v_status.get(), "상태 줄에 저장 결과")
@@ -922,11 +923,13 @@ def main():
     press(top, "저장")
     check(not top.winfo_exists() and core.parse_cat_hosts(core.load_settings(BASE)["cat_hosts"])[0][esx1]["w"] == 15
           and app.v_cat_hosts.get() == "%s 15 way, NUMA 2" % esx1, "CAT 호스트 정보를 settings.json 에 저장 %r" % app.v_cat_hosts.get())
-    check(cell_of(t, "c1", "cat") == "변경 안 함" and cell_of(t, "c1v0", "cat") == "-", "CAT 칸: 처음은 변경 안 함, VM 행은 -")
+    check(cell_of(t, "c1", "cat") == "미적용" and cell_of(t, "c1v0", "cat") == "-", "CAT 칸: 처음은 미적용(빈 칸, v2.18), VM 행은 -")
     double("c1", "cat")
     top = app.cat_win
     ui = app.cat_ui
     check(top.winfo_exists() and top.title().startswith("CAT - "), "케이스 행의 CAT 칸을 두 번 누르면 CAT 창이 열림")
+    check(not any(isinstance(w, ttk.Radiobutton) and "변경 안 함" in w.cget("text") for w in walk(top)),
+          "CAT 창에 변경 안 함 선택지가 없음(v2.18, 빈 칸 = 미적용)")
     press(top, "프로파일 적용")
     ui["name"].set("catw15p13s2")
     root.update()
@@ -973,7 +976,7 @@ def main():
     check(saved["cat"] == "catw15p13s2" and saved["vms"][1]["cat_role"] == "SVM", "CAT 도 test_cases.json 에 자동 저장")
     double("c1v0", "cat")
     top = app.cat_win
-    press(top, "미적용 (CAT 호스트 정보의 원복값으로)")
+    press(top, "미적용 (적용돼 있으면 원복값으로 되돌리고 예약 해제)")
     root.update()
     texts = [app.cat_ui["canvas"].itemcget(i, "text") for i in app.cat_ui["canvas"].find_all()
              if app.cat_ui["canvas"].type(i) == "text"]

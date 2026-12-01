@@ -1084,18 +1084,21 @@ class App(object):
                 "설정 칸: 두 번 누르면 탭 3 의 프로파일을 고르는 창이 열린다. 여러 개를 고르면 탭 3 의 순서대로 합치고, 같은 키는 "
                 "아래쪽 프로파일의 값을 쓴다.",
                 "## CAT",
-                "CAT 칸: 두 번 누르면 CAT 창이 열린다. 케이스 행에는 그 케이스의 CAT(변경 안 함, 프로파일, 미적용)가, VM 행에는 "
+                "CAT 칸: 두 번 누르면 CAT 창이 열린다. 케이스 행에는 그 케이스의 CAT(미적용, 프로파일)가, VM 행에는 "
                 "그 VM 의 역할(PVM, SVM)과 NUMA 노드가 보인다.",
                 "프로파일 이름은 catw<전체 way>p<PVM way>s<SVM way> 이고, h<n> 이나 e<n> 를 붙일 수 있다(예: catw15p15s1, "
                 "catw16p15s1h1). 전체 way 가 그 ESX 호스트의 L3 way 수와 다르면 [명령어 생성] 이 오류로 알린다.",
-                "미적용: 설정 영역의 [CAT 호스트 정보] 에 적은 원복값으로 마스크를 되돌리고, PVM, SVM 번호의 vCPU 를 원래 번호로 "
-                "되돌린다. 원복값은 사용자가 확인 블록으로 읽어 적는다.",
+                "미적용(빈 칸): tcrun 이 호스트의 CAT 상태를 먼저 확인한다. 적용돼 있으면 [CAT 호스트 정보] 의 원복값으로 마스크와 "
+                "vCPU 번호를 되돌리고 closID 1, 2 와 rmID 1, 2 의 예약을 해제한다.",
+                "원복값은 사용자가 확인 블록으로 읽어 [CAT 호스트 정보] 에 적는다. 그 호스트의 줄이 없으면 되돌리지 않고 구성 스냅샷이 "
+                "상태를 기록한다(적용돼 있으면 WARN).",
                 "CAT 는 케이스의 설정과 VM 전원을 맞춘 뒤 바꾼다. 앞 케이스와 CAT 가 다르면 잡 시작 %d분 전에 바꾼다. 마스크는 "
                 "호스트의 모든 LLC instance(NUMA 노드)에 같게 쓴다." % prep,
-                "VM 을 다시 켜면 그 VM 의 CAT 번호가 사라진다. CAT 칸이 빈 케이스가 VM 을 다시 켜면 tcrun 이 이 실행의 마지막 "
-                "CAT 에서 정한 번호를 그 VM 에 다시 준다.",
+                "VM 을 다시 켜면 그 VM 의 CAT 번호가 사라진다. tcrun 은 번호를 다시 주지 않는다. 프로파일 케이스가 VM 을 다시 켜면 "
+                "그 케이스의 CAT 를 다시 적용한다.",
                 "구성 스냅샷은 모든 케이스에서 L3 way 수, closID 0, 1, 2 마스크, VM 의 rmID/closID 를 읽어 csv 에 남긴다. "
                 "Operations 주소를 적었으면 호스트와 VM 객체의 Custom Configuration|CAT 속성으로도 기록한다.",
+                "미적용 케이스의 Operations 기록은 Profile none, Applied At 은 확인한 시각, Cat_Profile_Code 는 0 이다.",
                 "AMD 호스트는 막지 않고 경고만 한다(ESXi 8.0 U3 의 EPYC 9175F 에는 closID, rmID 항목이 없었다).",
                 "최대 대기(시간:분, 예 12:00): 모니터링을 중지할 때를 정하는 데만 쓴다.",
                 "테스트 그룹, 종료 기준 VM, 잡 종료 (리포트): 성능 리포트 생성기에 넘기는 값이다. 잡 종료 (리포트) 를 비우면 "
@@ -1233,7 +1236,7 @@ class App(object):
                 dict(key="mon_stop", title="모니터링 중지", width=135, popup=self.edit_stop),
                 dict(key="group", title="테스트 그룹", width=80),
                 dict(key="end_time", title="잡 종료 (리포트)", width=115),
-                dict(key="end_ref", title="종료 기준 VM", width=85, popup=self.toggle_end_ref)]
+                dict(key="end_ref", title="역할 (리포트)", width=110, popup=self.toggle_end_ref)]
         px = self.px
         tb = self.toolbar(f)
         ttk.Button(tb, text="+ 케이스 추가", style="Green.TButton", command=self.add_case).pack(side="left")
@@ -2313,8 +2316,9 @@ class App(object):
                 return v.get("job") or NONE_JOB
             if key == "mon":
                 return ", ".join(v.get("monitors") or []) or NONE_JOB
-            if key == "end_ref":
-                return "기준" if v.get("end_ref") else ""
+            if key == "end_ref":               # VM 역할(MAIN, SUB, BM). 지정하지 않았으면 자동 지정한 값에 (자동)을 붙인다
+                role = core.vm_roles(c).get(v.get("name") or "", "")
+                return (role + (" (자동)" if core.vm_roles_auto(c) else "")) if role else ""
             if key == "prof":
                 return ", ".join(v.get("profiles") or []) or NONE_JOB
             if key == "power":
@@ -2508,14 +2512,27 @@ class App(object):
         return ""
 
     def toggle_end_ref(self, iid):
-        """VM 행의 종료 기준 VM 칸: 누를 때마다 지정, 해제."""
+        """VM 행의 역할 칸: 누를 때마다 MAIN, SUB 를 바꾼다. 처음에는 자동 지정(마지막 VM = SUB, 그 앞의 VM = MAIN)이고,
+        한 번 누르면 그때의 역할을 지정 값으로 굳힌 뒤 누른 VM 만 바꾼다. 저장 값은 VM 의 end_ref(MAIN 지정)이다.
+        MAIN 이 하나도 남지 않으면 자동 지정으로 돌아간다. ESX 호스트 칸이 빈 케이스(BM 서버)는 전부 BM 이라 바꿀 수 없다."""
         self.t_case.finish_edit()
         i, k, c, v = self._get(iid)
         if c is None or k is None:
             return
-        v["end_ref"] = not v.get("end_ref")
+        roles = core.vm_roles(c)
+        name = v.get("name") or ""
+        if name not in roles:
+            messagebox.showinfo(TITLE, "역할은 잡이나 모니터링을 지정한 VM 에만 있다. 이 VM 행의 잡 칸이나 모니터링 칸을 먼저 정할 것.", parent=self.root)
+            return
+        if roles[name] == core.ROLE_BM:
+            messagebox.showinfo(TITLE, "ESX 호스트 칸이 빈 케이스는 BM 서버로 본다. 역할은 전부 BM 이고 바꿀 수 없다.", parent=self.root)
+            return
+        for x in c.get("vms") or []:            # 지금 보이는 역할을 지정 값으로 굳힌 뒤 누른 VM 만 바꾼다
+            x["end_ref"] = roles.get(x.get("name") or "") == core.ROLE_MAIN
+        v["end_ref"] = roles[name] != core.ROLE_MAIN
         self.mark_cases()
-        self.t_case.refresh(iid)
+        for kk in range(len(c.get("vms") or [])):
+            self.t_case.refresh("c%dv%d" % (i, kk))
 
     def commit_case(self, iid, key, text):
         i, k, c, v = self._get(iid)
@@ -2902,8 +2919,7 @@ class App(object):
                          for h, i in sorted(hosts.items()))
 
     def cat_case_text(self, c):
-        v = core.cat_value(c.get("cat"))
-        return core.cat_label(v) if v else "변경 안 함"
+        return core.cat_label(c.get("cat"))
 
     def cat_vm_text(self, v):
         role = core.cat_role_of(v.get("cat_role"))
@@ -2915,10 +2931,10 @@ class App(object):
     def cat_host_line(self, esx, info):
         """CAT 창의 호스트 줄: L3 way 수, 소켓, NUMA 노드와 SNC, CPU."""
         if not esx:
-            return "ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. 변경 안 함만 고를 수 있다."
+            return "ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. 미적용만 고를 수 있다."
         if not info:
-            return ("[CAT 호스트 정보] 에 %s 줄이 없다. L3 way 수를 확인하지 못하고, 미적용(원복)을 쓸 수 없다. 설정 영역의 "
-                    "[CAT 호스트 정보] 에서 확인 블록으로 읽어 적는다." % esx)
+            return ("[CAT 호스트 정보] 에 %s 줄이 없다. L3 way 수를 확인하지 못하고, 미적용 케이스에서 호스트에 남은 CAT 를 되돌리지 못한다"
+                    "(구성 스냅샷이 상태만 기록한다). 설정 영역의 [CAT 호스트 정보] 에서 확인 블록으로 읽어 적는다." % esx)
         parts = ["%s: L3 %s way" % (esx, info.get("w") or "?")]
         sk, nu = info.get("sockets"), info.get("numa")
         if sk and nu:
@@ -2934,7 +2950,7 @@ class App(object):
         return ". ".join(parts) + ". 마스크는 모든 LLC instance(NUMA 노드)에 같게 쓴다."
 
     def edit_cat(self, iid):
-        """CAT 칸(케이스 행, VM 행): 케이스의 CAT(변경 안 함, 프로파일, 미적용), VM 마다 역할(PVM, SVM)과 NUMA 노드. 호스트의 NUMA 노드마다
+        """CAT 칸(케이스 행, VM 행): 케이스의 CAT(미적용, 프로파일), VM 마다 역할(PVM, SVM)과 NUMA 노드. 호스트의 NUMA 노드마다
         어느 VM 이 어느 way 를 쓰는지 그림으로 본다(사용자 요청 2026-11-23 "이미지로 적용 예시 보여쥬는건 수동으로입력하고 시뮬레이션만 해도 좋아")."""
         self.t_case.finish_edit()
         i, k, c, v = self._get(iid)
@@ -2955,12 +2971,11 @@ class App(object):
         fr.pack(fill="both", expand=True)
         ttk.Label(fr, text=self.cat_host_line(esx, info), wraplength=px(980), justify="left").grid(
             row=0, column=0, columnspan=2, sticky="w")
-        mode = tk.StringVar(value="none" if not cur else ("default" if cur == core.CAT_DEFAULT else "prof"))
+        mode = tk.StringVar(value="default" if not cur else "prof")
         mf = ttk.Frame(fr)
         mf.grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
         ttk.Label(mf, text="이 케이스의 CAT:", style="Bold.TLabel").pack(side="left", padx=(0, px(8)))
-        for val, text in (("none", "변경 안 함 (앞 케이스의 CAT 그대로)"), ("prof", "프로파일 적용"),
-                          ("default", "미적용 (CAT 호스트 정보의 원복값으로)")):
+        for val, text in (("default", "미적용 (적용돼 있으면 원복값으로 되돌리고 예약 해제)"), ("prof", "프로파일 적용")):
             ttk.Radiobutton(mf, text=text, value=val, variable=mode).pack(side="left", padx=(0, px(14)))
         # 프로파일 만들기: 칸을 고치면 이름을 새로 만들고, 이름을 적으면 칸을 그 이름의 값으로 채운다
         pf = ttk.LabelFrame(fr, text="프로파일", padding=px(8))
@@ -3060,8 +3075,8 @@ class App(object):
             errs, warns = [], []
             m = mode.get()
             masks, w = None, info.get("w") or num(v_w, 2, 32, 15)
-            if m != "none" and not esx:
-                errs.append("ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. 변경 안 함을 고를 것")
+            if m == "prof" and not esx:
+                errs.append("ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없다. 미적용을 고를 것")
             if m == "prof":
                 prof, why = core.cat_profile(v_name.get())
                 if prof is None:
@@ -3074,12 +3089,13 @@ class App(object):
                     elif esx and not info.get("w"):
                         warns.append("[CAT 호스트 정보] 에 %s 의 way 수가 없어 프로파일의 way 수를 확인하지 못한다. tcrun 이 적용할 때 "
                                      "호스트의 way 수와 다르면 바꾸지 않고 WARN 을 남긴다" % esx)
-            elif m == "default":
+            elif m == "default" and esx:
                 if not info.get("w") or not info.get("default"):
-                    errs.append("미적용은 [CAT 호스트 정보] 에 %s 의 w 와 default(원복값)가 있어야 한다" % (esx or "ESX 호스트"))
+                    warns.append("[CAT 호스트 정보] 에 %s 의 w 와 default(원복값)가 없다. 호스트에 CAT 가 남아 있어도 되돌리지 못하고, "
+                                 "구성 스냅샷이 그 상태를 WARN 으로 기록한다" % esx)
                 else:
                     masks, w = dict(enumerate(info["default"])), info["w"]
-            if m != "none" and (info.get("cpu") or "").upper().startswith("AMD"):
+            if (info.get("cpu") or "").upper().startswith("AMD"):
                 warns.append("AMD CPU: ESXi 8.0 U3 의 EPYC 9175F 에는 closID, rmID 항목이 없었다. 적용이 안 될 수 있다(막지 않는다)")
             if m == "prof" and not any(rv.get() in ("PVM", "SVM") for _, rv, _ in rows):
                 warns.append("역할(PVM, SVM)을 정한 VM 이 없다. 마스크만 변경된다")
@@ -3096,10 +3112,10 @@ class App(object):
             m = mode.get()
             x0, y, lab = px(12), px(12), px(150)
             cell = max(px(12), min(px(22), (px(760) - lab - px(230)) // max(1, w)))      # way 가 많으면 칸을 좁힌다
-            if m == "none":
+            if m == "default" and masks is None:
                 cv.create_text(x0, y, anchor="nw", width=px(720), font=self.bold, fill=COLORS["ink"],
-                               text="이 케이스는 CAT 를 바꾸지 않는다. 앞 케이스에서 적용한 CAT 가 그대로 쓰인다. "
-                                    "이 케이스가 VM 을 다시 켜면 tcrun 이 이 실행의 마지막 CAT 에서 정한 번호를 그 VM 에 다시 준다.")
+                               text="미적용. [CAT 호스트 정보] 에 이 호스트의 원복값이 없어 tcrun 은 CAT 를 바꾸지 않는다. "
+                                    "구성 스냅샷이 그때의 CAT 상태를 기록하고, 적용돼 있으면 WARN 을 남긴다.")
                 y += px(60)
             elif masks is None:
                 cv.create_text(x0, y, anchor="nw", width=px(720), font=self.bold, fill=COLORS["red"],
@@ -3159,7 +3175,7 @@ class App(object):
         def ok():
             masks, w, errs, warns = state()
             m = mode.get()
-            bad = [e for e in errs if m != "none"]
+            bad = list(errs)
             for vm, rv, nv in rows:
                 got, why = core.cat_numa_nodes(nv.get(), num(v_numa, 1, 16, 2))
                 if got is None:
@@ -3167,7 +3183,7 @@ class App(object):
             if bad:
                 messagebox.showerror(TITLE, "\n".join(bad), parent=top)
                 return
-            c["cat"] = "" if m == "none" else ("미적용" if m == "default" else core.cat_profile(v_name.get())[0]["name"])
+            c["cat"] = "" if m == "default" else core.cat_profile(v_name.get())[0]["name"]
             c["cat_numa"] = str(num(v_numa, 1, 16, 2))
             for vm, rv, nv in rows:
                 vm["cat_role"] = rv.get() if rv.get() in core.CAT_ROLES else ""

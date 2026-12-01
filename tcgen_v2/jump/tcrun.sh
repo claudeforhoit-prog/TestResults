@@ -1,13 +1,15 @@
 #!/bin/sh
-# tcrun 2.17 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
+# tcrun 2.18 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
 # (setting of tcgen, ~/.tcgen when empty). tcrun uses the folder it is in as its work folder (D below).
 #
 #   sh <work folder>/tcrun check <plan>       read-only checks: ESX key login, tools, VMs, settings and power, VM login, clocks
 #   sh <work folder>/tcrun start <plan>       start "run" in the background for every ESX host of the plan (block S uses this).
 #                                             A run of an ESX host that another run still works for waits in the queue
 #   sh <work folder>/tcrun run <plan> <esx>   run the cases of one ESX host in the order of the table
-#   sh <work folder>/tcrun status [-a]        state of every ESX host of the latest run, of every run that is running or
-#                                             queued, and of every run that left crontab lines on the hosts
+#   sh <work folder>/tcrun status [-a] [-v]   state of every ESX host of the latest run, of every run that is running or
+#                                             queued, and of every run that left crontab lines on the hosts: one entry per
+#                                             case (job, CAT, config snapshot, command at the snapshot, monitoring).
+#                                             -a: every run. -v: the state files and the last log lines
 #   sh <work folder>/tcrun stop [esx]         end every run (running, queued or ended): the runner ends at its next check,
 #                                             the crontab lines of its cases are removed (jobs that have not started will not
 #                                             start, jobs that run are not touched), the monitoring that has started is
@@ -38,7 +40,7 @@
 # first lines, or until "tcrun stop".
 # Record of the registration: <log folder>/tcrun-<run id>-jobs.csv (case, esx, vm, job_start, crontab).
 
-TCRUN_VERSION=2.17
+TCRUN_VERSION=2.18
 case "$0" in        # the work folder is the folder of this file
   */tcrun) D=$(cd "${0%/tcrun}" 2>/dev/null && pwd) ;;
   tcrun) D=$(pwd) ;;
@@ -726,8 +728,9 @@ ops_stat() {        # ops_stat <identifier> <stat key> <number>: one value of a 
 ops_cat() {         # the CAT state of the snapshot as properties "Custom Configuration|CAT|<name>": of the HostSystem object
                     # the names that set_cat_qos writes and New-ConfigSnapshot reads (Profile, Masks, LLC Instances, Tagging,
                     # Applied At, and Topology, Verify, L3 Ways); of each VirtualMachine object of the case Role, Tagged
-                    # vCPUs, L3 Ways, Profile. The metric "Custom Metrics|Config|Cat_Profile_Code" of the HostSystem when
-                    # this run set the CAT (as set_cat_qos). Profile and Applied At are written only when this run set the CAT
+                    # vCPUs, L3 Ways, Profile. The metric "Custom Metrics|Config|Cat_Profile_Code" of the HostSystem (as
+                    # set_cat_qos; none = 0). Profile and Applied At are written for every case: a case without CAT writes
+                    # Profile none and the time of the check as Applied At (user decision 2026-12-01)
   [ -s "$W/cat.host" ] || return 0
   OC_PROF=$(awk -F'\t' '$1 == "Profile" { print $2; exit }' "$W/cat.host")
   OS_ID=$(ops_find HostSystem "$CH")
@@ -737,7 +740,7 @@ ops_cat() {         # the CAT state of the snapshot as properties "Custom Config
   elif ops_put "$OS_ID" "Custom Configuration|CAT" "$W/cat.host"; then
     log "config snapshot: VCF Operations: esx $CHF: $OPS_N CAT properties written (Custom Configuration|CAT)"
     case "$OC_PROF" in
-      default|catw*[0-9])
+      none|catw*[0-9])
         OC_V=$(cat_code "$OC_PROF")
         if ops_stat "$OS_ID" "Custom Metrics|Config|Cat_Profile_Code" "$OC_V"; then
           log "config snapshot: VCF Operations: esx $CHF: metric Cat_Profile_Code $OC_V written"
@@ -794,7 +797,7 @@ mk_catspec() {      # $W/cat.spec: the spec of "tcgen_apply.py catset" from the 
   MC_L=$(clines CAT | head -n 1)
   {
     say "w $(say "$MC_L" | cut -d' ' -f2)"
-    [ "$(say "$MC_L" | cut -d' ' -f1)" = default ] || say "reserve"
+    if [ "$(say "$MC_L" | cut -d' ' -f1)" = default ]; then say "unreserve"; else say "reserve"; fi
     say "mask 0 $(say "$MC_L" | cut -d' ' -f3)"
     say "mask 1 $(say "$MC_L" | cut -d' ' -f4)"
     say "mask 2 $(say "$MC_L" | cut -d' ' -f5)"
@@ -855,13 +858,30 @@ cat_run() {         # cat_run <title>: "tcgen_apply.py catset" with $W/cat.spec 
     *) CA_R=${CA_R#error } ;;
   esac
 }
-cat_apply() {       # set the CAT of case $SEQ (CAT lines) on the ESX host
-  CA_N=$(clines CAT | head -n 1 | cut -d' ' -f1)
-  STEP=cat; setstate running "setting the CAT ($CA_N) of case $CNAME on esx $CHF"
+catname() {         # catname <profile|default>: the name in the log, the csv and VCF Operations ("default" is "none")
+  if [ "$1" = default ]; then say none; else say "$1"; fi
+}
+cat_apply() {       # set the CAT of case $SEQ (CAT lines) on the ESX host. "none" (the CAT line "default", the CAT column
+                    # of the case is empty): the host is checked and put back only where CAT is set (user decision 2026-12-01)
+  CA_N=$(catname "$(clines CAT | head -n 1 | cut -d' ' -f1)")
+  if [ "$CA_N" = none ]; then
+    STEP=cat; setstate running "checking the CAT of esx $CHF for case $CNAME (none: put back where it is set)"
+  else
+    STEP=cat; setstate running "setting the CAT ($CA_N) of case $CNAME on esx $CHF"
+  fi
   mk_catspec
   cat_run "CAT $CA_N, case $CNAME, esx $CHF, read back from the host"
   if [ "$CA_OK" = 1 ]; then
-    log "CAT $CA_N set on esx $CHF for case $CNAME: $CA_R"
+    if [ "$CA_N" = none ]; then
+      case "$CA_R" in
+        *"no change"*) log "CAT none for case $CNAME: esx $CHF had no CAT set. Nothing changed" ;;
+        *) log "CAT none for case $CNAME: esx $CHF had CAT set. Put back to [CAT host info] and closID/rmID 1, 2 released: $CA_R"
+           grep '^TCGEN-CATCHG ' "$W/cat.out" | cut -d' ' -f2- | head -n 12 | sed 's/^/    changed: /' > "$W/cat.chg"
+           logf '' "$W/cat.chg"; rm -f "$W/cat.chg" ;;
+      esac
+    else
+      log "CAT $CA_N set on esx $CHF for case $CNAME: $CA_R"
+    fi
     cp "$W/cat.spec" "$W/cat.last"
     say "$CA_N|$(kst_stamp)" > "$W/cat.applied"
     R_CAT=$CA_N
@@ -871,33 +891,13 @@ cat_apply() {       # set the CAT of case $SEQ (CAT lines) on the ESX host
   fi
   return 0
 }
-cat_keep() {        # a case without CAT lines powered on VMs ($PV_NEW): their vCPUs lost the rmID/closID that the last CAT
-                    # of this run gave them. They get the same numbers again (the masks are not written)
-  [ -n "$PV_NEW" ] && [ -s "$W/cat.last" ] || return 0
-  CK_P=$(cut -d'|' -f1 "$W/cat.applied" 2>/dev/null)
-  {
-    grep '^w ' "$W/cat.last"
-    for CK_V in $PV_NEW; do grep "^tag $(bre "$CK_V") " "$W/cat.last"; done
-  } > "$W/cat.spec"
-  grep -q '^tag ' "$W/cat.spec" || return 0
-  STEP=cat; setstate running "giving the VMs that case $CNAME powered on their CAT numbers again ($CK_P)"
-  log "CAT: case $CNAME has no CAT of its own and powered on$PV_NEW: their vCPUs get the numbers of the last CAT of this run ($CK_P) again"
-  cat_run "CAT $CK_P kept, case $CNAME, esx $CHF, read back from the host"
-  if [ "$CA_OK" = 1 ]; then
-    log "CAT $CK_P: numbers given again on esx $CHF: $CA_R"
-    say "$CK_P|$(kst_stamp)" > "$W/cat.applied"
-  else
-    log "WARN CAT $CK_P: the VMs powered on by case $CNAME did NOT get their numbers again on esx $CHF: $CA_R. The case goes on"
-  fi
-  return 0
-}
 cat_step() {        # the CAT step of a case that starts a part (SEG 1), after its settings and VM power. 1 = stop requested
   [ "$CH" != "-" ] || return 0
-  if ! has CAT; then
-    cat_keep
-    return 0
-  fi
-  CS_N=$(clines CAT | head -n 1 | cut -d' ' -f1)
+  # no CAT lines: the CAT column is empty and [CAT host info] has no line for this host. Nothing is changed; the config
+  # snapshot records the state (WARN when CAT is set). VMs powered on again keep rmID/closID 0: tcrun does not give them
+  # the numbers of an earlier CAT again (user decision 2026-12-01)
+  has CAT || return 0
+  CS_N=$(catname "$(clines CAT | head -n 1 | cut -d' ' -f1)")
   CS_P=$(prev_seq)
   if [ -n "$CS_P" ] && [ -z "$PV_NEW" ] && [ "$(cat_sig "$SEQ")" = "$(cat_sig "$CS_P")" ]; then
     if [ "$(cut -d'|' -f1 "$W/cat.applied" 2>/dev/null)" = "$CS_N" ]; then
@@ -910,7 +910,7 @@ cat_step() {        # the CAT step of a case that starts a part (SEG 1), after i
     return 0
   fi
   if [ -n "$RC_W" ] && [ "$(now)" -lt "$RC_W" ]; then
-    log "CAT: $CS_N is set$RC_WT"
+    if [ "$CS_N" = none ]; then log "CAT: none, the host is checked and put back where CAT is set$RC_WT"; else log "CAT: $CS_N is set$RC_WT"; fi
     STEP=wait-prepare
     setstate running "waiting until $(tstr "$RC_W") to set the CAT of case $CNAME${AT:+ (job start $ATTEXT)}"
     wait_until "$RC_W" || return 1
@@ -919,7 +919,7 @@ cat_step() {        # the CAT step of a case that starts a part (SEG 1), after i
   return 0
 }
 cat_code() {        # cat_code <profile|default>: the value of Cat_Profile_Code (set_cat_qos: P*100+S, h adds 0.1*H, e adds 0.2*E)
-  say "$1" | awk '{ if ($0 == "default") { print 0; exit }
+  say "$1" | awk '{ if ($0 == "default" || $0 == "none") { print 0; exit }
     p = 0; s = 0; h = 0; e = 0
     if (match($0, /p[0-9]+/)) p = substr($0, RSTART + 1, RLENGTH - 1)
     if (match($0, /s[0-9]+/)) s = substr($0, RSTART + 1, RLENGTH - 1)
@@ -972,21 +972,24 @@ snap_cat_rows() {   # the CAT state that the snapshot read (TCGEN-CAT lines of $
                     # $W/snap.rows, the properties for VCF Operations ($W/cat.host, $W/cat.vm) and the check against the
                     # last CAT that this run set (masks of every LLC instance, rmID/closID of every vCPU)
   grep -q '^TCGEN-CATHOST ' "$W/snap.out" 2>/dev/null || return 0
-  SR_PROF=; SR_AT=; SR_WANT=; SR_FAIL=
-  if [ -s "$W/cat.applied" ]; then
-    SR_PROF=$(cut -d'|' -f1 "$W/cat.applied"); SR_AT=$(cut -d'|' -f2 "$W/cat.applied")
-  fi
-  [ -s "$W/cat.last" ] && SR_WANT=$W/cat.last
+  # Profile: the CAT of this case. "none" when its CAT column is empty; then "Applied At" is the time of this check
+  # (user decision 2026-12-01: Profile none and the time of the check, with the config snapshot)
+  SR_PROF=none; SR_AT=$(kst_stamp); SR_WANT=; SR_FAIL=; SR_NOLINE=0; SR_ROLES=
   if has CAT; then
     SR_ROLES=$(clines CATT | awk '{ printf "%s=%s/%s ", $1, $2, $3 }')
-    case "$R_CAT" in
-      *" NOT set") SR_PROF=$R_CAT; SR_AT=; SR_WANT=; SR_FAIL="the CAT of this case was not set (see the log)" ;;
-      ?*) SR_PROF=$R_CAT ;;
-    esac
+    SR_N=$(catname "$(clines CAT | head -n 1 | cut -d' ' -f1)")
+    [ -n "$R_CAT" ] || R_CAT=$SR_N       # a case that does not start a part has the CAT of the case before (same CAT lines)
+    if [ "$(cut -d'|' -f1 "$W/cat.applied" 2>/dev/null)" = "$R_CAT" ]; then
+      SR_PROF=$R_CAT
+      [ "$R_CAT" = none ] || SR_AT=$(cut -d'|' -f2 "$W/cat.applied")
+      [ -s "$W/cat.last" ] && SR_WANT=$W/cat.last
+    else
+      SR_PROF="${R_CAT% NOT set} NOT set"; SR_FAIL="the CAT of this case was not set (see the log)"
+    fi
   else
-    SR_ROLES=$(grep '^tag ' "$W/cat.last" 2>/dev/null | awk '{ printf "%s=%s/%s ", $2, $3, $4 }')
+    SR_NOLINE=1          # no CAT lines: [CAT host info] has no line for this host. Only the state is checked
   fi
-  awk -v vms="$(say $VMS)" -v prof="$SR_PROF" -v at="$SR_AT" -v wantf="$SR_WANT" -v fail="$SR_FAIL" -v roles="$SR_ROLES" \
+  awk -v vms="$(say $VMS)" -v prof="$SR_PROF" -v at="$SR_AT" -v wantf="$SR_WANT" -v fail="$SR_FAIL" -v roles="$SR_ROLES" -v noline="$SR_NOLINE" \
       -v hostf="$W/cat.host" -v vmf="$W/cat.vm" -v sumf="$W/cat.sum" '
     function hx(h,   i, c, n) { n = 0; h = tolower(h); sub(/^0x/, "", h); if (h == "") return -1
       for (i = 1; i <= length(h); i++) { c = index("0123456789abcdef", substr(h, i, 1)); if (c == 0) return -1; n = n * 16 + c - 1 }
@@ -1002,12 +1005,13 @@ snap_cat_rows() {   # the CAT state that the snapshot read (TCGEN-CAT lines of $
         if (f[1] == "mask") wm[f[2]] = f[3]
         else if (f[1] == "tag") wt[f[2]] = f[3] "/" f[4]
         else if (f[1] == "retag") wr[f[2]] = f[3]
+        else if (f[1] == "unreserve") wu = 1
       }
       nr = split(roles, rl, " ")
       for (i = 1; i <= nr; i++) { j = index(rl[i], "="); role[substr(rl[i], 1, j - 1)] = substr(rl[i], j + 1) }
     }
     $1 == "TCGEN-CATHOST" { for (i = 2; i <= NF; i++) { j = index($i, "="); host[substr($i, 1, j - 1)] = substr($i, j + 1) } }
-    $1 == "TCGEN-CATMASK" { if (!($2 in inst)) { inst[$2] = 1; ni++; il[ni] = $2 } m[$2, $3] = $4 }
+    $1 == "TCGEN-CATMASK" { if (!($2 in inst)) { inst[$2] = 1; ni++; il[ni] = $2 } m[$2, $3] = $4; if (($3 == 1 || $3 == 2) && $5 == "1") rsv = rsv " llc/" $2 " closID " $3 }
     $1 == "TCGEN-CATVM" { tot[$2] = $3 + 0; tg[$2] = $4 }
     END {
       n = split(vms, vm, " "); f0 = il[1]
@@ -1032,7 +1036,15 @@ snap_cat_rows() {   # the CAT state that the snapshot read (TCGEN-CAT lines of $
           if (v in wt) { k = have(tg[v], wt[v]); if (k < tot[v]) bad("vm " v ": " k " of " tot[v] " vCPUs have rmID/closID " wt[v]) }
           for (src in wr) { k = have(tg[v], src); if (k > 0) bad("vm " v ": " k " vCPUs still have rmID/closID " src) }
         }
+        if (wu == 1 && rsv != "") bad("still reserved:" rsv)
         if (chk == "") chk = "PASS"
+      }
+      else if (noline == 1) {        # the case has no CAT lines: is CAT set on the host? (closID 1, 2 reserved, vCPUs tagged)
+        set = ""
+        if (rsv != "") set = "reserved:" rsv
+        for (j = 1; j <= n; j++) { v = vm[j]; if (tot[v] > 0 && (have(tg[v], "1/1") + have(tg[v], "2/2")) > 0) set = set (set == "" ? "" : "; ") "vm " v " has vCPUs with rmID/closID 1/1 or 2/2" }
+        if (set != "") { chk = "WARN: CAT is set on the host (" set "), this case has none. [CAT host info] has no line for this host, so tcrun cannot put it back"; prof = "unknown (CAT set, not by this run)" }
+        else chk = "PASS (no CAT set)"
       }
       np = 0; ns = 0; tags = ""
       for (j = 1; j <= n; j++) {
@@ -1046,7 +1058,7 @@ snap_cat_rows() {   # the CAT state that the snapshot read (TCGEN-CAT lines of $
         if (r == "1/1") np++; else if (r == "2/2") ns++
         if (r != "") tags = tags (tags == "" ? "" : "; ") rname(r) " " v " " have(tg[v], r) "/" tot[v]
         else if (tot[v] > 0) tags = tags (tags == "" ? "" : "; ") v " " tg[v]
-        print v "\tcat\tprofile\t" (prof == "" ? "(not set by this run)" : prof)
+        print v "\tcat\tprofile\t" prof
         print v "\tcat\tL3 ways\t" host["ways"]
         print v "\tcat\tLLC instances\t" llct
         print v "\tcat\tclosID 0 mask (system)\t" mt[0]
@@ -1059,9 +1071,9 @@ snap_cat_rows() {   # the CAT state that the snapshot read (TCGEN-CAT lines of $
         print v "\tRole\t" rname(r) > vmf
         print v "\tTagged vCPUs\t" tt > vmf
         print v "\tL3 Ways\t" wy > vmf
-        if (prof != "") print v "\tProfile\t" prof > vmf
+        print v "\tProfile\t" prof > vmf
       }
-      if (prof != "") print "Profile\t" prof > hostf
+      print "Profile\t" prof > hostf
       if (nr > 0) print "Topology\tPVM " np ", SVM " ns > hostf
       print "LLC Instances\t" llct > hostf
       print "Masks\t" masks > hostf
@@ -1073,8 +1085,8 @@ snap_cat_rows() {   # the CAT state that the snapshot read (TCGEN-CAT lines of $
       print "L3 " host["ways"] " ways, LLC instances " llct ", " masks > sumf
     }' "$W/snap.out" >> "$W/snap.rows"
   SR_C=$(sed -n 1p "$W/cat.sum" 2>/dev/null)
-  log "config snapshot: CAT ${SR_PROF:-not set by this run}: $(sed -n 2p "$W/cat.sum" 2>/dev/null)$( [ "$SR_C" = - ] || say ". Check: $SR_C")"
-  case "$SR_C" in FAIL*) log "WARN CAT before the job of case $CNAME: $SR_C. The case goes on" ;; esac
+  log "config snapshot: CAT $SR_PROF: $(sed -n 2p "$W/cat.sum" 2>/dev/null)$( [ "$SR_C" = - ] || say ". Check: $SR_C")"
+  case "$SR_C" in FAIL*|WARN*) log "WARN CAT before the job of case $CNAME: $SR_C. The case goes on" ;; esac
   return 0
 }
 
@@ -1087,7 +1099,7 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
     wait_until $((T_ON + 60)) || return 0
   fi
   SN_F=$LOGDIR/tcrun-$RUNID-$CHF-config-$SEQ-$CNAME.csv
-  SN_T=$(stamp); SN_W=; SN_V=0; SN_G=0; SN_P=
+  SN_T=$(stamp); SN_W=; SN_V=0; SN_G=0; SN_P=; SN_OK=; SN_BAD=; SN_SKIP=
   : > "$W/snap.rows"
   rm -f "$W/cat.host" "$W/cat.vm" "$W/cat.sum"
   # the command at the snapshot is not started later than 2 min before the job start
@@ -1136,21 +1148,25 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
     [ -n "$SN_C" ] || continue
     if [ -n "$SN_DL" ] && [ "$(now)" -gt "$SN_DL" ]; then
       SN_W="$SN_W command on vm $SN_VM not run (no time left before the job start);"
+      SN_SKIP="$SN_SKIP $SN_VM (no time left before the job start)"
       printf '%s\tguest\tsnapshot command\tnot run (no time left before the job start)\n' "$SN_VM" >> "$W/snap.rows"
       continue
     fi
     # command at the snapshot (records the guest settings in VCF Operations): its last line goes into the log and the csv
+    SN_T0=$(now)
     vmrun "$(target "$SN_VM")" "$W/gcmd.sh" "$W/gcmd.out" 150
     SN_X=$?
     SN_RC=$(tval TCGEN-GCMD-RC "$W/gcmd.out")
+    snapcmd_out "$SN_VM" "$SN_T0" "$SN_X" "$SN_RC"
     SN_L=$(grep -v '^TCGEN-GCMD-RC ' "$W/gcmd.out" | grep -v '^ *$' | tail -n 1 | LC_ALL=C tr -cd '\11\40-\176' | tr '\t' ' ' | cut -c1-160)
     if [ "$SN_RC" = 0 ]; then
-      SN_O=$((SN_O + 1))
+      SN_O=$((SN_O + 1)); SN_OK="$SN_OK $SN_VM"
       log "config snapshot: command on vm $SN_VM: ok${SN_L:+ ($SN_L)}"
       printf '%s\tguest\tsnapshot command\tok%s\n' "$SN_VM" "${SN_L:+: $SN_L}" >> "$W/snap.rows"
     else
       case "$SN_RC" in ""|*[!0-9]*) SN_E="ssh exit $SN_X" ;; *) SN_E="exit $SN_RC" ;; esac
       SN_W="$SN_W command on vm $SN_VM failed ($SN_E${SN_L:+: $SN_L});"
+      SN_BAD="$SN_BAD $SN_VM ($SN_E)"
       printf '%s\tguest\tsnapshot command\tfailed (%s)%s\n' "$SN_VM" "$SN_E" "${SN_L:+: $SN_L}" >> "$W/snap.rows"
     fi
   done
@@ -1195,8 +1211,45 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
     rm -f "$SN_F.new"
     SN_W="$SN_W the csv could not be written: $SN_F;"
   fi
-  [ -n "$SN_W" ] && log "WARN config snapshot of case $CNAME is not complete:$SN_W The case goes on."
+  if [ -n "$SN_C" ]; then           # one line for every case: where the command ran and where not, and why
+    SC_T=
+    [ -n "$SN_OK" ] && SC_T="ok on$SN_OK"
+    [ -n "$SN_BAD" ] && SC_T="${SC_T:+$SC_T. }FAILED on$SN_BAD"
+    [ -n "$SN_SKIP" ] && SC_T="${SC_T:+$SC_T. }not run on$SN_SKIP"
+    [ -n "$OFFVMS" ] && SC_T="${SC_T:+$SC_T. }not run on $(say $OFFVMS) (powered off in this case)"
+    [ -n "$SC_T" ] || SC_T="not run: no VM of this case is powered on"
+    snapcmd_log "$SC_T. Output: $LOGDIR/tcrun-$RUNID-$CHF-snapcmd-$SEQ-$CNAME-<vm>.out"
+    if [ -n "$SN_BAD$SN_SKIP" ] || [ -z "$SN_OK" ]; then R_SCMD="FAILED: $SC_T"; else R_SCMD="ok:$SN_OK"; fi
+  fi
+  if [ -n "$SN_W" ]; then
+    log "WARN config snapshot of case $CNAME is not complete:$SN_W The case goes on."
+    R_SNAP="WARN:$SN_W"
+  else
+    R_SNAP=ok
+  fi
   return 0
+}
+snapcmd_log() {     # snapcmd_log <text>: the line of the command at the snapshot for case $CNAME (only when the plan has one)
+  [ -n "$(gcmd)" ] || return 0
+  log "snapshot command, case $CNAME: $1"
+}
+snapcmd_out() {     # snapcmd_out <vm> <start epoch> <ssh exit> <exit of the command>: the whole output of the command at the
+                    # snapshot on that VM, in the log folder (user request 2026-12-01: a log to check the command)
+  SO_F=$LOGDIR/tcrun-$RUNID-$CHF-snapcmd-$SEQ-$CNAME-$1.out
+  SO_E=$(now)
+  {
+    say "case:     $CNAME (run $RUNID, esx $CHF)"
+    say "vm:       $1 (login $(target "$1"))"
+    say "command:  $(gcmd)"
+    say "started:  $(tstr "$2")"
+    say "ended:    $(tstr "$SO_E") ($((SO_E - $2)) s)"
+    case "$4" in
+      ""|*[!0-9]*) say "exit:     none (ssh exit $3: the command did not finish or the login failed)" ;;
+      *) say "exit:     $4" ;;
+    esac
+    say "---- output"
+    grep -v '^TCGEN-GCMD-RC ' "$W/gcmd.out" 2>/dev/null
+  } > "$SO_F" 2>> "$LOG"
 }
 
 # ---------------------------------------------------------------- results
@@ -1206,6 +1259,12 @@ write_result() {
   WR_S=$(printf '%s' "$R_STATUS" | tr '"' "'")
   printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"%s"\n' "$CNAME" "$CHF" "$R_APPLY" "$R_BEGIN" "$R_VMSON" "$R_MON" "$R_JOB" \
     "$R_SEEN" "$R_END" "$R_STOP" "$(stamp)" "$WR_S" >> "$RES"
+}
+case_rec() {        # case_rec <job>: one line per case for tcrun status (runs/<run>/<esx>.cases, tab separated):
+                    # number, job (registered / NOT registered), job start, CAT, config snapshot, command at the snapshot,
+                    # monitoring start, monitoring stop (user request 2026-12-01: the state of each job)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$SEQ" "$1" "${R_JOB:--}" "${R_CAT:--}" "${R_SNAP:--}" "${R_SCMD:--}" \
+    "${R_MON:--}" "${R_STOP:--}" | tr -d '\r' >> "$RD/$CHF.cases"
 }
 write_report() {    # case file of the performance report generator: UTF-8 with BOM, job start of the plan
   if [ ! -s "$RPT" ]; then
@@ -1802,7 +1861,7 @@ jobs_rest() {       # the run ends before every case was registered: the record 
 run_case() {
   STEP=begin
   R_DONE=; R_APPLY=none; R_BEGIN=$(stamp); R_VMSON=; R_MON=; R_JOB=; R_SEEN=; R_END=; R_STOP=; R_STATUS=
-  TMON=; TJOB=; T_ON=; OFF=0; WHY=; PV_NEW=; PV_OFFED=; CHG_AT=; R_CAT=
+  TMON=; TJOB=; T_ON=; OFF=0; WHY=; PV_NEW=; PV_OFFED=; CHG_AT=; R_CAT=; R_SNAP=; R_SCMD=
   if ! names_ok; then
     VMS=; OFFVMS=; ONVMS=; REGVMS=; JOBVMS=
     pause "the plan holds a name that tcrun does not accept in case number $SEQ. Generate again in tcgen. Nothing was done."
@@ -1920,6 +1979,9 @@ run_case() {
   if ! grep -qx "$SEQ" "$W/reg.ok" 2>/dev/null; then
     R_JOB=; R_MON=; R_STOP=
     R_STATUS="not registered"; write_result
+    snapcmd_log "not run: the case is not registered (no config snapshot)"
+    R_SNAP="not taken: case not registered"; [ -n "$(gcmd)" ] && R_SCMD="not run: case not registered"
+    case_rec "NOT registered"
     log "==== case $CNAME done: NOT registered (see the WARN line above and $JOBS)"
     return 0
   fi
@@ -1936,6 +1998,8 @@ run_case() {
     fi
     if [ "$(now)" -ge $((TJOB - 60)) ]; then
       log "WARN config snapshot of case $CNAME not taken: the job start $ATTEXT is less than 1 min away or has passed (no login to the VMs while a job runs)"
+      snapcmd_log "not run: the config snapshot was not taken (the job start $ATTEXT is less than 1 min away or has passed)"
+      R_SNAP="not taken: job start less than 1 min away"; [ -n "$(gcmd)" ] && R_SCMD="not run: snapshot not taken"
     else
       SN_WHY="before the job of this case"
       [ "$R_APPLY" = changed ] && SN_WHY="$SN_WHY. Settings changed by this case"
@@ -1943,8 +2007,12 @@ run_case() {
       [ -n "$PV_OFFED" ] && SN_WHY="$SN_WHY. Powered off by this case:$PV_OFFED"
       snapshot
     fi
+  else
+    snapcmd_log "not run: the case has no VM"
+    R_SNAP="none: no VM"; [ -n "$(gcmd)" ] && R_SCMD="not run: no VM"
   fi
   R_STATUS=registered; write_result; write_report
+  case_rec registered
   log "==== case $CNAME done. job start $R_JOB (crontab)"
   return 0
 }
@@ -2154,7 +2222,7 @@ host_block() {      # prints why run $RUNID must not be started for ESX host $CH
     HB_D=$D/runs/$HB_R
     HB_S=$(state_of "$HB_D" "$CHF")
     [ "$HB_S" = done ] && continue
-    say "run $HB_R of this ESX host ended as $HB_S and crontab lines of its case(s) are still on the hosts ($(open_case_name "$HB_D" "$CHF")): their jobs may still start. Remove them first: sh $D/tcrun stop $CHF"
+    say "run $HB_R of this ESX host $(ended_text "$HB_S") and crontab lines of its case(s) are still on the hosts ($(open_case_name "$HB_D" "$CHF")): their jobs may still start. Remove them first: sh $D/tcrun stop $CHF"
     return 0
   done
   return 0
@@ -2177,7 +2245,7 @@ queue_wait() {      # wait until the runners of this ESX host that were alive wh
     QW_S=$(state_of "$D/runs/$QW_R" "$CHF")
     if [ "$QW_S" != done ]; then
       R_DONE=1
-      pause "run $QW_R of this ESX host ended as $QW_S, not as done. Nothing of this run was started. Look at that run (sh $D/tcrun status), then generate again in tcgen."
+      pause "run $QW_R of this ESX host $(ended_text "$QW_S"), not as done. Nothing of this run was started. Look at that run (sh $D/tcrun status), then generate again in tcgen."
       return 1
     fi
     log "queued: run $QW_R ended as done"
@@ -2307,7 +2375,140 @@ cmd_start() {
   say "status: sh $D/tcrun status       stop: sh $D/tcrun stop (ends the run, removes its crontab lines and stops its monitoring)"
   say "files in $LOGDIR : tcrun-$RUNID-jobs.csv (which jobs are registered in crontab), tcrun-$RUNID-<esx>.log, -result.csv, -perfreport_cases.csv, -config-<case number>-<case>.csv (config snapshot)"
 }
-cmd_status() {
+cmd_status() {      # status [-a] [-v]: one block per run and ESX host, one entry per case (user request 2026-12-01: status
+                    # was hard to read; one entry per case, state in colour). -v: the state files and the last log lines
+  CS_ALL=; CS_V=0
+  for CS_A in "$1" "$2"; do
+    case "$CS_A" in -a) CS_ALL=-a ;; -v) CS_V=1 ;; esac
+  done
+  if [ "$CS_V" = 1 ]; then cmd_status_detail "$CS_ALL"; return 0; fi
+  if [ -t 1 ]; then          # colours only on a terminal
+    C_G=$(printf '\033[32m'); C_Y=$(printf '\033[33m'); C_R=$(printf '\033[1;31m'); C_D=$(printf '\033[90m'); C_B=$(printf '\033[1m'); C_0=$(printf '\033[0m')
+  else
+    C_G=; C_Y=; C_R=; C_D=; C_B=; C_0=
+  fi
+  [ -d "$D/runs" ] || { say "no run on this jump VM"; return 0; }
+  latest_run
+  CT_LAST=$LR
+  CT_N=0
+  for CT_D in $(ls "$D/runs" 2>/dev/null | sort); do
+    CT_RUNLIVE=0
+    for CT_F in "$D/runs/$CT_D"/*.pid; do
+      alive "$CT_F" && CT_RUNLIVE=1
+    done
+    PLAN=$D/runs/$CT_D/plan
+    [ -f "$PLAN" ] || continue
+    CT_HEAD=0
+    for CT_F in "$D/runs/$CT_D"/*.state; do
+      [ -f "$CT_F" ] || continue
+      CT_X=$(basename "$CT_F" .state)
+      CT_S=$(grep '^state=' "$CT_F" | cut -d= -f2-)
+      CT_LIVE=0
+      alive "$D/runs/$CT_D/$CT_X.pid" && CT_LIVE=1
+      CT_OPEN=; CT_ML=
+      [ "$CT_LIVE" = 0 ] && CT_OPEN=$(open_case_name "$D/runs/$CT_D" "$CT_X")
+      for CT_Q in $(sort -u "$D/runs/$CT_D/$CT_X.work/monleft" 2>/dev/null); do
+        CT_ML="$CT_ML $(grep "^CASE $CT_Q " "$PLAN" 2>/dev/null | head -n 1 | cut -d' ' -f4)"
+      done
+      [ -n "$CS_ALL" ] || [ "$CT_D" = "$CT_LAST" ] || [ "$CT_RUNLIVE" = 1 ] || [ -n "$CT_OPEN" ] || [ -n "$CT_ML" ] || continue
+      CT_N=$((CT_N + 1))
+      if [ "$CT_HEAD" = 0 ]; then
+        CT_HEAD=1
+        say ""
+        say "${C_B}== run $CT_D${C_0}   (plan made $(hget GEN), $(grep -c '^CASE ' "$PLAN") case(s))"
+      fi
+      st_host "$CT_D" "$CT_X" "$CT_S" "$CT_LIVE" "$CT_F"
+      if [ -n "$CT_OPEN" ]; then
+        say "  ${C_Y}crontab lines are still on the hosts: case $CT_OPEN. To remove them: sh $D/tcrun stop $CT_X${C_0}"
+      fi
+      if [ -n "$CT_ML" ]; then
+        say "  ${C_Y}monitoring left running (no stop in tcgen): case$CT_ML. It ends when its VMs are shut down. To stop it: sh $D/tcrun stop $CT_X${C_0}"
+      fi
+    done
+  done
+  if [ -n "$CT_LAST" ] && [ -f "$D/runs/$CT_LAST/plan" ]; then
+    PLAN=$D/runs/$CT_LAST/plan
+    for CT_C in $(chains); do
+      CT_X=$(chfile "$CT_C")
+      [ -f "$D/runs/$CT_LAST/$CT_X.state" ] && continue
+      grep -qxF "$CT_LAST $CT_X" "$SL" 2>/dev/null && continue
+      CT_N=$((CT_N + 1))
+      say ""
+      say "${C_R}esx $CT_X  NOT STARTED${C_0} (run $CT_LAST: no state file. A full disk or an error at the start:)"
+      tail -n 5 "$D/runs/$CT_LAST/$CT_X.out" 2>/dev/null | sed 's/^/   > /'
+    done
+  fi
+  [ "$CT_N" -gt 0 ] || { say "no run on this jump VM"; return 0; }
+  say ""
+  say "${C_D}[done] ok  [warn] registered with a warning  [FAILED] not registered  [now] being worked on  [next] not reached yet${C_0}"
+  say "details: sh $D/tcrun status -v     stop: sh $D/tcrun stop [esx]   (ends the runs, removes their crontab lines and stops their monitoring)"
+  return 0
+}
+st_host() {         # st_host <run> <esx file name> <state> <runner alive 0/1> <state file>: the block of one ESX host in status
+  SH_RD=$D/runs/$1
+  SH_POS=$(grep '^pos=' "$5" | cut -d= -f2-)
+  SH_CUR=$(grep '^case=' "$5" | cut -d= -f2-)
+  SH_TXT=$(grep '^text=' "$5" | cut -d= -f2-)
+  SH_TIME=$(grep '^time=' "$5" | cut -d= -f2-)
+  case "$3" in
+    running|queued)
+      if [ "$4" = 0 ]; then
+        SH_HEAD="${C_R}RUNNER GONE${C_0}  the runner ended without finishing (jump VM restart, killed or disk full). Last state at $SH_TIME: $SH_TXT. See $SH_RD/$2.out"
+        SH_ST=gone
+      elif [ "$3" = queued ]; then
+        SH_HEAD="${C_Y}QUEUED${C_0}  $SH_TXT"; SH_ST=run
+      else
+        SH_HEAD="${C_Y}RUNNING${C_0}  case ${SH_POS:-?}: $SH_TXT"; SH_ST=run
+      fi ;;
+    done) SH_HEAD="${C_G}DONE${C_0}  $SH_TXT"; SH_ST=done ;;
+    paused) SH_HEAD="${C_R}PAUSED${C_0}  $SH_TXT"; SH_ST=bad ;;
+    stopped) SH_HEAD="${C_R}STOPPED${C_0}  $SH_TXT"; SH_ST=bad ;;
+    *) SH_HEAD="$3  $SH_TXT"; SH_ST=bad ;;
+  esac
+  say ""
+  say "${C_B}esx $2${C_0}  $SH_HEAD"
+  SH_CH=$2; [ "$2" = noesx ] && SH_CH=-
+  grep "^CASE [0-9]* $(bre "$SH_CH") " "$PLAN" | while read -r SH_K SH_SEQ SH_C SH_NAME; do
+    SH_R=$(awk -F'\t' -v q="$SH_SEQ" '$1 == q' "$SH_RD/$2.cases" 2>/dev/null | tail -n 1)
+    SH_AT=$(grep "^START $SH_SEQ " "$PLAN" | head -n 1 | cut -d' ' -f4-)
+    if [ -n "$SH_R" ]; then
+      SH_JOB=$(say "$SH_R" | cut -f2); SH_JT=$(say "$SH_R" | cut -f3); SH_CAT=$(say "$SH_R" | cut -f4)
+      SH_SN=$(say "$SH_R" | cut -f5); SH_SC=$(say "$SH_R" | cut -f6); SH_MS=$(say "$SH_R" | cut -f7); SH_MT=$(say "$SH_R" | cut -f8)
+      case "$SH_JOB/$SH_SN/$SH_SC" in
+        "NOT registered"*) SH_TAG="${C_R}[FAILED]${C_0}" ;;
+        */WARN*|*"/not taken"*|*/FAILED*|*/"not run"*) SH_TAG="${C_Y}[warn]${C_0}  " ;;
+        *) SH_TAG="${C_G}[done]${C_0}  " ;;
+      esac
+      say "  $SH_TAG $SH_NAME"
+      SH_L="job $( [ "$SH_JT" = - ] && say "${SH_AT:-(no job)}" || say "$SH_JT") $(st_col "$SH_JOB")"
+      [ "$SH_CAT" = - ] || SH_L="$SH_L | CAT $(st_col "$SH_CAT")"
+      SH_L="$SH_L | snapshot $(st_col "$SH_SN")"
+      [ "$SH_SC" = - ] || SH_L="$SH_L | snapshot command $(st_col "$SH_SC")"
+      [ "$SH_MS" = - ] || SH_L="$SH_L | monitoring $SH_MS$( [ "$SH_MT" = - ] || say " to $SH_MT")"
+      say "           $SH_L"
+    elif [ "$SH_NAME" = "$SH_CUR" ] && [ "$SH_ST" != done ]; then
+      if [ "$SH_ST" = run ]; then say "  ${C_Y}[now]${C_0}    $SH_NAME"; else say "  ${C_R}[$(say "$3" | tr 'a-z' 'A-Z')]${C_0} $SH_NAME"; fi
+      say "           job ${SH_AT:-(no job)} | $SH_TXT"
+    else
+      say "  ${C_D}[next]   $SH_NAME${C_0}"
+      say "           ${C_D}job ${SH_AT:-(no job)}${C_0}"
+    fi
+  done
+  SH_L=$(hget LOGDIR)
+  case "$SH_L" in
+    "~/"*) SH_L="$HOME/${SH_L#??}" ;;
+    "~"|"") SH_L="$HOME/tcgen_log" ;;
+  esac
+  say "  log: $SH_L/tcrun-$1-$2.log"
+}
+st_col() {          # st_col <text>: the text in green (ok, registered, a CAT name), yellow (warning) or red (failed)
+  case "$1" in
+    FAILED*|"NOT registered"*|*" NOT set") say "${C_R}$1${C_0}" ;;
+    WARN*|"not taken"*|"not run"*) say "${C_Y}$1${C_0}" ;;
+    *) say "${C_G}$1${C_0}" ;;
+  esac
+}
+cmd_status_detail() {
   CT_ALL=0
   [ "$1" = "-a" ] && CT_ALL=1
   [ -d "$D/runs" ] || { say "no run on this jump VM"; return 0; }
@@ -2326,7 +2527,7 @@ cmd_status() {
       CT_LIVE=0
       alive "$D/runs/$CT_D/$CT_X.pid" && CT_LIVE=1
       if { [ "$CT_S" = running ] || [ "$CT_S" = queued ]; } && [ "$CT_LIVE" = 0 ]; then
-        CT_S="died (the runner is not running any more. see $D/runs/$CT_D/$CT_X.out)"
+        CT_S="runner gone (the runner ended without finishing: jump VM restart, killed or disk full. see $D/runs/$CT_D/$CT_X.out)"
       fi
       CT_OPEN=; CT_ML=
       [ "$CT_LIVE" = 0 ] && CT_OPEN=$(open_case_name "$D/runs/$CT_D" "$CT_X")
@@ -2768,7 +2969,7 @@ live_at_stop() {    # live_at_stop: 0 = the runner of run $RUNID for ESX host $C
   [ -n "$LS_REC" ]
 }
 ended_text() {      # ended_text <state of an ended runner>: "ended as done", "the runner died", ...
-  case "$1" in died) say "the runner died" ;; *) say "ended as $1" ;; esac
+  case "$1" in died) say "ended without finishing (runner gone: jump VM restart, killed or disk full)" ;; *) say "ended as $1" ;; esac
 }
 forget_chain() {    # forget_chain: remove ESX host $CHF of run $RUNID from tcrun status: its files in the run folder are
                     # deleted one by one, and "<run id> <ESX host>" is added to $SL (block S does not start it again)
@@ -3082,7 +3283,7 @@ case "$1" in
   run) cmd_run "$2" "$3" ;;
   start) cmd_start "$2" ;;
   check) cmd_check "$2" ;;
-  status) cmd_status "$2" ;;
+  status) cmd_status "$2" "$3" ;;
   stop) cmd_stop "$2" ;;
   cat) cmd_cat "$2" ;;
   cancel) say "tcrun $TCRUN_VERSION has no cancel: sh $D/tcrun stop [esx] ends the runs, removes their crontab lines and stops their monitoring"; exit 2 ;;
@@ -3090,7 +3291,7 @@ case "$1" in
   version) say "$TCRUN_VERSION" ;;
   *)
     say "tcrun $TCRUN_VERSION (tcgen sequence runner)"
-    say "usage: sh $D/tcrun check <plan> | start <plan> | run <plan> <esx> | status [-a] | stop [esx] | cat <esx> | key | version"
+    say "usage: sh $D/tcrun check <plan> | start <plan> | run <plan> <esx> | status [-a] [-v] | stop [esx] | cat <esx> | key | version"
     exit 2
     ;;
 esac

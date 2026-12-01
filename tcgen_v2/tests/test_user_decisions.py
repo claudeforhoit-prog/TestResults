@@ -181,7 +181,7 @@ class CatDecisions(unittest.TestCase):
         vms = []
         for k, role in enumerate(roles, 1):
             v = S.vm("esx01ev%02d" % k, "job_a")
-            v["cat_role"] = role
+            v["cat_role"] = role or ""
             vms.append(v)
         c = S.case(name, vms=vms, **kw)
         c["cat"] = cat
@@ -211,10 +211,11 @@ class CatDecisions(unittest.TestCase):
         """"cat 을 옵션에서 미적용하면 cat 설정 디폴트로 가게 해저", "이건 너무 위험해 처음일지아닐지 알수가없음 내가
         확인명령어돌리는걸로해여해": 미적용은 [CAT 호스트 정보] 에 사용자가 확인 블록으로 읽어 적은 원복값으로 되돌린다. tcrun 은
         원래 값을 스스로 저장하지 않는다. 확인 블록과 원복 블록은 생성기에서 복사한다."""
-        res = S.gen([self.cat_case("a1", "미적용", roles=(), seq_start="18:00")], st=S.settings(cat_hosts=self.HOSTS))
+        res = S.gen([self.cat_case("a1", "미적용", roles=(None,), seq_start="18:00")], st=S.settings(cat_hosts=self.HOSTS))
         self.assertEqual(lines(res, "CAT"), ["CAT 001 default 15 0x7fff 0x1fff 0x1fff"])
-        res = S.gen([self.cat_case("a1", "미적용", roles=(), seq_start="18:00")], st=S.settings(cat_hosts=""))
-        self.assertTrue(any("원복값을 모르면 되돌릴 수 없음" in e for e in res["errors"]))
+        # 원복값이 없으면(v2.18) 오류가 아니라 되돌리지 않는다. 구성 스냅샷이 상태를 기록한다(D44)
+        res = S.gen([self.cat_case("a1", "미적용", roles=(None,), seq_start="18:00")], st=S.settings(cat_hosts=""))
+        self.assertEqual((res["errors"], lines(res, "CAT")), ([], []))
         sh = self.sh()
         self.assertNotIn("cat.orig", sh, "tcrun 이 원래 값을 저장하는 파일을 만들지 않음")
         self.assertIn("for tcgen (CAT host info):", core.cat_check_block())
@@ -222,6 +223,23 @@ class CatDecisions(unittest.TestCase):
             app = f.read()
         self.assertIn('text="확인 블록 복사"', app)
         self.assertIn('text="원복 블록 복사"', app)
+
+    def test_d44_empty_cat_is_none_and_is_checked_first(self):
+        """"빈칸 미적용을 합쳐줘", "미적용일 때 먼저 적용 조건확인하고 적용돼있으면 미적용으로 에약값 까지 돌려야지", "실험기록에 cat 조건이
+        없으면 profile none 으로 표기 및 확인시각 업데이트", "VM을 완전히 껐다가 켰고 cat 미적용이면 ... 재부팅으로 인한 cat 적용 해제인데"
+        (2026-11-26, 2026-12-01): 빈 CAT 칸 = 미적용. 원복값이 있으면 default 줄을 만들고 tcrun 은 예약 해제(unreserve)까지 한다.
+        VM 을 다시 켜도 이전 CAT 번호를 다시 주지 않는다. 미적용은 Profile none 과 확인 시각을 기록한다."""
+        res = S.gen([self.cat_case("a1", "", roles=(None,), seq_start="18:00")], st=S.settings(cat_hosts=self.HOSTS))
+        self.assertEqual(lines(res, "CAT"), ["CAT 001 default 15 0x7fff 0x1fff 0x1fff"], "빈 칸도 미적용")
+        for old in ("변경 안 함", "default", "-"):
+            self.assertEqual(core.cat_value(old), "", "이전 판의 '%s' 도 미적용으로 읽음" % old)
+        self.assertEqual(core.cat_label(""), "미적용")
+        sh = self.sh()
+        self.assertIn('if [ "$(say "$MC_L" | cut -d\' \' -f1)" = default ]; then say "unreserve"', sh)
+        self.assertNotIn("cat_keep", sh, "VM 을 다시 켜도 번호를 다시 주지 않음")
+        self.assertIn("SR_PROF=none; SR_AT=$(kst_stamp)", sh, "미적용은 Profile none, Applied At = 확인 시각")
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcgen_apply.py"), encoding="ascii") as f:
+            self.assertIn('ok, why = vsi_set(path, 0)', f.read(), "예약 해제")
 
     def test_d41_snapshot_collects_cat_and_writes_it_like_new_configsnapshot(self):
         """"생성기에서 테스트 케이스 돌리기전 1,2,3 도 수집해주고 우리 new-configsnapshot 구조 따라서 Ops 에 수집하도록 만들어줘 VM별로

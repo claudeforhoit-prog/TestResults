@@ -40,7 +40,7 @@ import shutil
 import sys
 import time
 
-VERSION = "2.17"
+VERSION = "2.18"
 KST_TO_UTC = dt.timedelta(hours=9)
 CHUNK = 100            # 붙여넣는 글 한 줄에 담는 명령 조각 길이(문자 수)
 NONE_JOB = "(없음)"
@@ -67,7 +67,7 @@ CASE_DEFAULTS = {
     "seq_start": "",       # 순서 실행: 잡을 시작할 시각. '10:00', '2026-11-20 10:00:00', '+8:00'(앞 케이스 시작 + 8시간), '자동'(앞 케이스가
                            # 끝난 뒤). 빈 값은 core 에서는 자동과 같고, 화면(tcgen_app)은 잡이 있는 케이스의 빈 값을 '입력 필요' 로 보이며 생성하지 않는다
     "applied_stop": "",    # 시각 지정: 적용 체크한 케이스의 자동 모니터링 중지 시각을 고정해 둔 값(freeze_applied). 적용 체크를 끄면 지운다
-    "cat": "",             # CAT(v2.17): 빈 값 = 변경 안 함, catw<W>p<P>s<S>[h<H>|e<E>] = 그 프로파일 적용, default = 미적용(원복값으로 되돌림)
+    "cat": "",             # CAT: 빈 값 = 미적용(v2.18, 사용자 결정 2026-12-01 "빈칸 미적용을 합쳐줘"), catw<W>p<P>s<S>[h<H>|e<E>] = 그 프로파일 적용
     "cat_numa": "",        # CAT 그림(시뮬레이션)에만 쓰는 호스트의 NUMA 노드 수. 비우면 CAT 호스트 정보의 값, 그것도 없으면 2
 }
 DEFAULT_CASE_DIR = "testcases"
@@ -1792,11 +1792,10 @@ CAT_HOST_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s+(.*)$")
 
 
 def cat_value(text):
-    """케이스 CAT 칸의 값: '' (변경 안 함), 'default' (미적용), 그 밖에는 적은 글 그대로(검사는 cat_profile)."""
+    """케이스 CAT 칸의 값: '' (미적용), 그 밖에는 적은 글 그대로(검사는 cat_profile).
+    v2.18 부터 빈 칸과 미적용은 같다(사용자 결정 2026-12-01 "빈칸 미적용을 합쳐줘"). 이전 판에 저장한 '변경 안 함', 'default' 도 미적용으로 읽는다."""
     t = (text or "").strip()
-    if t in ("미적용", "default", "DEFAULT", "none"):
-        return CAT_DEFAULT
-    if t in ("변경 안 함", "-"):
+    if t in ("미적용", "default", "DEFAULT", "none", "NONE", "변경 안 함", "-"):
         return ""
     return t
 
@@ -1804,7 +1803,7 @@ def cat_value(text):
 def cat_label(value):
     """화면에 보일 CAT 칸의 글."""
     v = cat_value(value)
-    return "미적용" if v == CAT_DEFAULT else v
+    return v or "미적용"
 
 
 def cat_role_of(text):
@@ -1851,7 +1850,7 @@ def cat_sig(pc):
 def cat_list_line(cs):
     """S 블록 확인 목록의 CAT 줄(ASCII. VM 이름은 'vm <이름>')."""
     if cs["name"] == CAT_DEFAULT:
-        return "CAT default: back to closID 0, 1, 2 masks 0x%x 0x%x 0x%x of [CAT host info]" % (
+        return "CAT none: if CAT is set on the host, back to closID 0, 1, 2 masks 0x%x 0x%x 0x%x of [CAT host info], closID 1, 2 released" % (
             cs["masks"][0], cs["masks"][1], cs["masks"][2])
     roles = []
     for role, tag in (("PVM", CAT_TAG["PVM"]), ("SVM", CAT_TAG["SVM"])):
@@ -1864,7 +1863,8 @@ def cat_list_line(cs):
 def cat_view_lines(cs):
     """실행 계획 보기(탭 5)의 CAT 줄."""
     if cs["name"] == CAT_DEFAULT:
-        return ["   CAT: 미적용 (CAT 호스트 정보의 원복값 closID 0 0x%x, 1 0x%x, 2 0x%x 로 되돌림. VM 번호 1/1, 2/2 는 %d/%d 로)"
+        return ["   CAT: 미적용 (호스트에 CAT 가 적용돼 있으면 CAT 호스트 정보의 원복값 closID 0 0x%x, 1 0x%x, 2 0x%x 로 되돌리고 "
+                "closID 1, 2 예약을 해제. VM 번호 1/1, 2/2 는 %d/%d 로)"
                 % (cs["masks"][0], cs["masks"][1], cs["masks"][2], cs["retags"][0][1][0], cs["retags"][0][1][1])]
     w = cs["w"]
     out = ["   CAT: %s (%d way). PVM %s, SVM %s, 시스템 %s" % (
@@ -2088,7 +2088,8 @@ def cat_restore_block(host, info):
 
 
 # ------------------------------------------------------------------ 리포트용 케이스 CSV (성능 리포트 생성기의 케이스 정보 파일)
-REPORT_HEADER = ["테스트 그룹", "케이스명", "설명", "호스트 이름", "잡 시작 시각", "잡 종료 시각", "VM", "종료 기준 VM"]
+REPORT_HEADER = ["테스트 그룹", "케이스명", "설명", "호스트 이름", "잡 시작 시각", "잡 종료 시각", "VM", "VM 역할"]
+ROLE_MAIN, ROLE_SUB, ROLE_BM = "MAIN", "SUB", "BM"     # 성능 리포트 생성기의 VM 역할: MAIN, BM = TAT 측정 VM(서버), SUB = 동시 실행 잡 VM
 REPORT_PREFIX = "perfreport_cases_"
 
 
@@ -2103,6 +2104,38 @@ def report_host(c):
     행. 여럿이면 ; 로 연결. 성능 리포트 생성기는 여러 호스트를 ; 로 받는다). 2026-11-23 사용자 보고: BM 케이스에서 저장이 막혔다."""
     esx = (c.get("esx") or "").strip()
     return esx if esx else ";".join(report_vms(c))
+
+
+def vm_roles(c):
+    """케이스의 VM 역할 {VM 이름: MAIN, SUB, BM}. 리포트에 넣는 VM(잡이나 모니터링이 있는 VM)만 정한다.
+    ESX 호스트 칸이 빈 케이스(BM 서버)는 전부 BM. 역할 칸에서 MAIN 으로 지정한 VM 이 있으면 그 VM = MAIN, 나머지 = SUB.
+    지정이 없으면 자동: VM 이 하나면 MAIN, 여러 개면 마지막 VM = SUB, 그 앞의 VM = MAIN (2026-12-01 사용자 지시).
+    저장 값은 VM 의 end_ref(MAIN 지정) 하나다. 이전 판의 종료 기준 VM 지정을 그대로 MAIN 으로 읽는다."""
+    names = report_vms(c)
+    if not names:
+        return {}
+    if not (c.get("esx") or "").strip():
+        return dict((n, ROLE_BM) for n in names)
+    marked = [v["name"] for v in (c.get("vms") or []) if v.get("end_ref") and v.get("name") in names]
+    if marked:
+        return dict((n, ROLE_MAIN if n in marked else ROLE_SUB) for n in names)
+    if len(names) == 1:
+        return {names[0]: ROLE_MAIN}
+    out = dict((n, ROLE_MAIN) for n in names[:-1])
+    out[names[-1]] = ROLE_SUB
+    return out
+
+
+def vm_roles_auto(c):
+    """VM 역할이 자동 지정인지: ESX 호스트가 있고 MAIN 으로 지정한 VM 이 없는 케이스."""
+    names = report_vms(c)
+    return bool((c.get("esx") or "").strip()) and not any(v.get("end_ref") and v.get("name") in names for v in (c.get("vms") or []))
+
+
+def report_roles(c):
+    """리포트용 CSV 의 VM 역할 칸: 'vm01=MAIN;vm02=SUB' (VM 열과 같은 순서)."""
+    roles = vm_roles(c)
+    return ";".join("%s=%s" % (n, roles[n]) for n in report_vms(c) if n in roles)
 
 
 def report_end_refs(c):
@@ -2147,10 +2180,10 @@ def report_rows(cases, sched, picks):
             warnings.append("%s: 잡이나 모니터링을 지정한 VM 이 없어 VM 열을 비움. 리포트 생성기가 호스트 이름으로 VM 을 찾는다" % label)
         left = [v["name"] for v in (c.get("vms") or []) if v.get("end_ref") and v.get("name") and v["name"] not in vms]
         if left:
-            warnings.append("%s: 종료 기준 VM %s 는 잡과 모니터링이 없어 리포트 VM 에 들어가지 않으므로 종료 기준에서도 뺌"
+            warnings.append("%s: 역할 칸에서 MAIN 으로 지정한 VM %s 는 잡과 모니터링이 없어 리포트 VM 에 들어가지 않으므로 VM 역할에서도 뺌"
                             % (label, ", ".join(left)))
         rows.append([c.get("group", ""), name, c.get("desc", ""), report_host(c),
-                     fmt_dt(job) if job else "", end, ";".join(vms), ";".join(report_end_refs(c))])
+                     fmt_dt(job) if job else "", end, ";".join(vms), report_roles(c)])
     return rows, errors, warnings
 
 
@@ -2756,7 +2789,7 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
               "start_rel": ts["rel"] if start_at is not None else "",
               "seg": 1, "mstop": None, "applyat": None,
               "group": _one_line(c.get("group")), "desc": _one_line(c.get("desc")),
-              "report_vms": report_vms(c), "end_refs": report_end_refs(c), "entries": [], "case": c}
+              "report_vms": report_vms(c), "end_refs": report_end_refs(c), "roles": report_roles(c), "entries": [], "case": c}
 
         def entry(role, host, kind, ename, app, desc, cmd, line):
             pc["entries"].append({"case": name, "role": role, "host": host, "kind": kind, "name": ename, "app": app,
@@ -2853,19 +2886,20 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
         # CAT (v2.17): 케이스의 CAT 칸과 VM 행의 CAT 역할. 사용자 요청 2026-11-23
         pc["cat"] = None
         cat_v = cat_value(c.get("cat"))
-        if cat_v:
+        info = cat_hosts.get(esx_host) or {}
+        if not cat_v:
+            # 미적용(빈 칸, v2.18): [CAT 호스트 정보] 에 그 호스트의 원복값이 있으면 tcrun 이 호스트의 CAT 상태를 확인하고, 적용돼 있으면
+            # 원복값과 예약 해제로 되돌린다(사용자 결정 2026-12-01 "미적용일 때 먼저 적용 조건확인하고 적용돼있으면 미적용으로 예약값 까지
+            # 돌려야지"). 원복값이 없으면 되돌리지 않고, 구성 스냅샷이 그때의 상태를 기록한다(적용돼 있으면 WARN)
+            if chain != "-" and info.get("w") and info.get("default"):
+                cat_used.append(label)
+                tag = info.get("vm") or (0, 0)
+                pc["cat"] = {"name": CAT_DEFAULT, "w": info["w"], "masks": dict(enumerate(info["default"])), "tags": [],
+                             "retags": [((1, 1), tag), ((2, 2), tag)], "code": 0}
+        else:
             cat_used.append(label)
-            info = cat_hosts.get(esx_host) or {}
             if chain == "-":
-                errors.append("%s: ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없음. CAT 칸을 비울 것" % label)
-            elif cat_v == CAT_DEFAULT:
-                if not info.get("w") or not info.get("default"):
-                    errors.append("%s: CAT 칸이 미적용이면 설정 영역의 [CAT 호스트 정보] 에 %s 줄(w 와 default)을 적을 것. "
-                                  "원복값을 모르면 되돌릴 수 없음" % (label, esx_host))
-                else:
-                    tag = info.get("vm") or (0, 0)
-                    pc["cat"] = {"name": CAT_DEFAULT, "w": info["w"], "masks": dict(enumerate(info["default"])), "tags": [],
-                                 "retags": [((1, 1), tag), ((2, 2), tag)], "code": 0}
+                errors.append("%s: ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없음. CAT 칸을 비울 것(미적용)" % label)
             else:
                 prof, why = cat_profile(cat_v)
                 if prof is None:
@@ -3099,7 +3133,7 @@ def plan_text(plan, common, run_id, now):
             out.append("APPLYAT %s %d %s" % (s, int(time.mktime(pc["applyat"].timetuple())),
                                              pc["applyat"].strftime("%Y-%m-%d %H:%M")))
         out.append("RPTA %s %s" % (s, _csv_line([pc["group"], pc["name"], pc["desc"], pc["esx"] or report_host(pc["case"])])))
-        out.append("RPTB %s %s" % (s, _csv_line([";".join(pc["report_vms"]), ";".join(pc["end_refs"])])))
+        out.append("RPTB %s %s" % (s, _csv_line([";".join(pc["report_vms"]), pc["roles"]])))
         for vm in pc["vms"]:
             out.append("VM %s %s %s" % (s, vm["name"], vm["target"]))
         out += ["OFF %s %s" % (s, vm["name"]) for vm in pc["vms"] if vm["power"] == "off"]

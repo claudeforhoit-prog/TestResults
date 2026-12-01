@@ -116,9 +116,10 @@ class CatTests(unittest.TestCase):
         self.assertIn("catw<전체 way>p<PVM way>s<SVM way>", core.cat_profile("catp12s1")[1])
 
     def test_values_of_the_cat_column(self):
+        # v2.18: 빈 칸 = 미적용(사용자 결정 2026-12-01 "빈칸 미적용을 합쳐줘"). v2.17 의 '변경 안 함', 'default' 도 미적용
         self.assertEqual([core.cat_value(x) for x in ("", "변경 안 함", "-", "미적용", "default", " catw15p15s1 ")],
-                         ["", "", "", "default", "default", "catw15p15s1"])
-        self.assertEqual(core.cat_label("default"), "미적용")
+                         ["", "", "", "", "", "catw15p15s1"])
+        self.assertEqual((core.cat_label("default"), core.cat_label("")), ("미적용", "미적용"))
 
     def test_host_info_lines(self):
         hosts, errs = core.parse_cat_hosts(HOSTS + "\n# 주석\n\n")
@@ -145,7 +146,8 @@ class CatTests(unittest.TestCase):
         self.assertEqual([x for x in plan if x.startswith("SEG ")], ["SEG 001 1", "SEG 002 0", "SEG 003 1", "SEG 004 1"])
         self.assertIn("   CAT: catw15p13s2 (15 way). PVM way 14~2, SVM way 1~0, 시스템 way 1~0", res["plan_view"])
         self.assertIn("     - PVM: esx02ev01, esx02ev02", res["plan_view"])
-        self.assertIn("   CAT: 미적용 (CAT 호스트 정보의 원복값 closID 0 0x7fff, 1 0x1fff, 2 0x1fff 로 되돌림. VM 번호 1/1, 2/2 는 0/0 로)",
+        self.assertIn("   CAT: 미적용 (호스트에 CAT 가 적용돼 있으면 CAT 호스트 정보의 원복값 closID 0 0x7fff, 1 0x1fff, 2 0x1fff 로 "
+                      "되돌리고 closID 1, 2 예약을 해제. VM 번호 1/1, 2/2 는 0/0 로)",
                       res["plan_view"])
         listed = [x for x in plan if x.startswith("LIST ") and " CAT " in x]
         self.assertTrue(any("CAT catw16p15s1 (16 ways): PVM vm esx02ev01, vm esx02ev02; SVM vm esx02ev03" in x for x in listed), listed)
@@ -155,7 +157,7 @@ class CatTests(unittest.TestCase):
         res = gen([ccase("a1", "catw16p15s1")], st=st)
         self.assertTrue(any("catw16p15s1 는 16 way 용인데 [CAT 호스트 정보] 의 esx01 는 15 way" in e for e in res["errors"]), res["errors"])
         res = gen([ccase("a1", "미적용")], st=settings(cat_hosts=""))
-        self.assertTrue(any("CAT 칸이 미적용이면" in e for e in res["errors"]), res["errors"])
+        self.assertEqual(res["errors"], [], "원복값이 없는 미적용은 오류가 아니다(v2.18. 되돌리지 않고 구성 스냅샷이 기록)")
         res = gen([ccase("a1", "catw15p15s1", esx="")], st=st)
         self.assertTrue(any("BM 서버" in e for e in res["errors"]), res["errors"])
         res = gen([ccase("a1", "catx")], st=st)
@@ -169,8 +171,13 @@ class CatTests(unittest.TestCase):
         res = gen([case("a1")], st=settings(cat_hosts="broken line"))
         self.assertEqual(res["errors"], [], "CAT 를 쓰지 않으면 호스트 정보의 형식 오류로 막지 않는다")
 
-    def test_case_without_cat_has_no_cat_lines(self):
+    def test_case_without_cat_is_none(self):
+        """빈 CAT 칸 = 미적용(v2.18): [CAT 호스트 정보] 에 원복값이 있으면 default 줄(tcrun 이 확인하고 적용돼 있을 때만 되돌림),
+        없으면 CAT 줄이 없다. BM 서버 케이스는 CAT 줄이 없다."""
         res = gen([case("a1")], st=settings(cat_hosts=HOSTS))
+        self.assertEqual([x for x in res["plan"].split("\n") if x.split(" ")[0] in ("CAT", "CATT", "CATR")],
+                         ["CAT 001 default 15 0x7fff 0x1fff 0x1fff", "CATR 001 1/1 0/0", "CATR 001 2/2 0/0"])
+        res = gen([case("a1")], st=settings(cat_hosts=""))
         self.assertEqual([x for x in res["plan"].split("\n") if x.split(" ")[0] in ("CAT", "CATT", "CATR")], [])
 
     def test_simulation_by_numa_node(self):
@@ -601,7 +608,7 @@ class PlanTests(unittest.TestCase):
         t2 = int(time.mktime(dt.datetime(2026, 11, 16, 18, 0).timetuple()))
         tx = int(time.mktime(dt.datetime(2026, 11, 17, 4, 0).timetuple()))      # 잡 시작 16:00 + 최대 대기 12:00
         want = """TCGEN-PLAN 2
-VER 2.17
+VER 2.18
 RUNID 20261116-143000
 LOGDIR /data/log
 GEN 2026-11-16 14:30:00
@@ -615,7 +622,7 @@ SET SHUTDOWN_WAIT_MIN 10
 ADDR esx01 10.0.0.11
 CHAIN esx01
 CHAIN -
-RPTH 테스트 그룹,케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM,종료 기준 VM
+RPTH 테스트 그룹,케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM,VM 역할
 CFGL h1 구분
 CFGL h2 항목
 CFGL time 수집 시각
@@ -653,7 +660,7 @@ SEG 001 1
 START 001 %d 2026-11-16 16:00
 MSTOP 001 %d 2026-11-17 04:00
 RPTA 001 g1,caseA,"설명, ""따옴표"" 둘째 줄",esx01
-RPTB 001 esx01ev01;esx01ev02,esx01ev01
+RPTB 001 esx01ev01;esx01ev02,esx01ev01=MAIN;esx01ev02=SUB
 VM 001 esx01ev01 tester@esx01ev01
 VM 001 esx01ev02 tester@esx01ev02
 VM 001 esx01ev03 tester@esx01ev03
@@ -681,7 +688,7 @@ CASE 002 - caseB
 SEG 002 1
 START 002 %d 2026-11-16 18:00
 RPTA 002 ,caseB,,vm-b
-RPTB 002 vm-b,
+RPTB 002 vm-b,vm-b=BM
 VM 002 vm-b tester@vm-b
 PAT 002 vm-b  # tcgen caseB vm-b$
 JOB 002 vm-b TC_HOST=`hostname -s`; TC_START=`date +\\%%Y\\%%m\\%%d\\%%H\\%%M\\%%S`; /home/tester/bench/run_a.sh >> /home/tester/log/run_a-${TC_HOST}-${TC_START}.log 2>&1 # tcgen caseB vm-b
@@ -864,7 +871,7 @@ class SettingsAndDataTests(unittest.TestCase):
         return snap
 
     def test_names_differ_from_v1(self):
-        self.assertEqual(core.VERSION, "2.17")
+        self.assertEqual(core.VERSION, "2.18")
         for k in self.keys:
             os.environ.pop(k, None)
         self.assertEqual(os.path.basename(core.default_data_dir()), "tcgen2_data")

@@ -950,7 +950,7 @@ class ReportTests(TmpDir):
         a = dict(zip(core.REPORT_HEADER, rows[0]))
         self.assertEqual(a, {"테스트 그룹": "tuning", "케이스명": "TC-a", "설명": "기준, \"기본\" 설정", "호스트 이름": "esx01",
                              "잡 시작 시각": "2026-11-20 00:00:00", "잡 종료 시각": "",
-                             "VM": "esx01ev01;esx01ev02;esx01ev03", "종료 기준 VM": "esx01ev01"})
+                             "VM": "esx01ev01;esx01ev02;esx01ev03", "VM 역할": "esx01ev01=MAIN;esx01ev02=SUB;esx01ev03=SUB"})
         b = dict(zip(core.REPORT_HEADER, rows[1]))
         self.assertEqual((b["잡 시작 시각"], b["잡 종료 시각"]), ("2026-11-20 12:00:00", "2026-11-20 21:30:15"),
                          "잡 시작은 계산한 시각, 잡 종료는 입력한 시각")
@@ -1033,6 +1033,35 @@ class ReportTests(TmpDir):
         r1 = core.generate(cs[:2], RUN, MON, self.settings, now=NOW, write=False)
         r2 = core.generate(plain[:2], RUN, MON, self.settings, now=NOW, write=False)
         self.assertEqual((r1["vm"], r1["esx"]), (r2["vm"], r2["esx"]), "리포트용 칸은 붙여넣기 블록에 영향 없음")
+
+
+class VmRoleTests(unittest.TestCase):
+    """VM 역할(0절 D43): 성능 리포트 생성기에 넘기는 MAIN, SUB, BM. 자동 지정과 MAIN 지정(end_ref)."""
+
+    def case(self, esx, names, marked=()):
+        return {"esx": esx, "vms": [{"name": n, "job": "job_a", "monitors": [], "end_ref": n in marked} for n in names]}
+
+    def test_auto_last_vm_is_sub(self):
+        c = self.case("esx01", ["esx01ev01", "esx01ev02", "esx01ev03"])
+        self.assertEqual(core.vm_roles(c), {"esx01ev01": "MAIN", "esx01ev02": "MAIN", "esx01ev03": "SUB"})
+        self.assertTrue(core.vm_roles_auto(c))
+        self.assertEqual(core.report_roles(c), "esx01ev01=MAIN;esx01ev02=MAIN;esx01ev03=SUB")
+        self.assertEqual(core.vm_roles(self.case("esx01", ["esx01ev01"])), {"esx01ev01": "MAIN"}, "VM 이 하나면 MAIN")
+
+    def test_marked_vm_is_main_others_sub(self):
+        c = self.case("esx01", ["a1", "a2", "a3"], marked=("a3",))
+        self.assertEqual(core.vm_roles(c), {"a1": "SUB", "a2": "SUB", "a3": "MAIN"}, "이전 판의 종료 기준 VM 지정은 MAIN 으로 읽는다")
+        self.assertFalse(core.vm_roles_auto(c))
+
+    def test_empty_esx_is_bm(self):
+        c = self.case("", ["bm01", "bm02"])
+        self.assertEqual(core.report_roles(c), "bm01=BM;bm02=BM")
+
+    def test_only_report_vms_have_roles(self):
+        c = self.case("esx01", ["a1", "a2"])
+        c["vms"].append({"name": "a3", "job": core.NONE_JOB, "monitors": [], "end_ref": False})
+        self.assertEqual(core.vm_roles(c), {"a1": "MAIN", "a2": "SUB"}, "잡과 모니터링이 없는 VM 은 리포트에 없어 역할도 없다")
+        self.assertEqual(core.REPORT_HEADER[-1], "VM 역할")
 
 
 class FileTests(TmpDir):

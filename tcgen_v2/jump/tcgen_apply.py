@@ -34,6 +34,9 @@ Usage (the settings come on standard input, see "spec" below):
                                                                         is changed
                                                  reserve                reserve rmID 1, 2 and closID 1, 2 on every LLC
                                                                         instance (already reserved IDs are skipped)
+                                                 unreserve              release rmID 1, 2 and closID 1, 2 on every LLC
+                                                                        instance after the tags (IDs that are not
+                                                                        reserved are skipped). "CAT none" of tcrun
                                                  mask <closID> <0x..>   mask of that closID on every LLC instance
                                                  tag <vm> <rmID> <closID>   every vCPU of that running VM
                                                  retag <rm>/<clos> <rm>/<clos>  every vCPU of a running VM that has the
@@ -72,7 +75,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.17"
+VERSION = "2.18"
 VMFS_ROOT = os.environ.get("TCGEN_VMFS_ROOT", "/vmfs/volumes")
 TMP = os.environ.get("TCGEN_TMP", "/tmp/tcgen")
 POLL = float(os.environ.get("TCGEN_POLL_SEC", "5"))
@@ -913,7 +916,7 @@ def cmd_catinfo(vms):
 
 
 def read_cat_spec(data):
-    spec = {"w": None, "reserve": False, "masks": [], "tags": [], "retags": []}
+    spec = {"w": None, "reserve": False, "unreserve": False, "masks": [], "tags": [], "retags": []}
     for raw in data.decode("ascii", "replace").split("\n"):
         line = raw.rstrip("\r").strip()
         if not line or line.startswith("#"):
@@ -923,6 +926,8 @@ def read_cat_spec(data):
             spec["w"] = int(f[1])
         elif f == ["reserve"]:
             spec["reserve"] = True
+        elif f == ["unreserve"]:
+            spec["unreserve"] = True
         elif f[0] == "mask" and len(f) == 3 and f[1].isdigit() and MASK_RE.match(f[2]) and int(f[2], 16) > 0:
             spec["masks"].append((int(f[1]), "0x%x" % int(f[2], 16)))
         elif f[0] == "tag" and len(f) == 4 and f[2].isdigit() and f[3].isdigit():
@@ -948,6 +953,7 @@ def cmd_catset(spec):
     if not llc:
         raise Fail("no LLC instance under %s: this host shows no CAT nodes. Nothing was changed" % QOS_ROOT)
     bad = []
+    changed = []                      # what this call wrote (the result says "no change" when the host was already so)
     if spec["reserve"]:
         for i in llc:
             for kind in ("rmID", "closID"):
@@ -958,6 +964,8 @@ def cmd_catset(spec):
                     ok, why = vsi_set(path, 1)
                     if not ok:
                         bad.append("llc/%d %s %d reserve: %s" % (i, kind, n, why))
+                    else:
+                        changed.append("llc/%d %s %d reserved" % (i, kind, n))
     for c, m in spec["masks"]:
         for i in llc:
             path = "%s/%d/closID/%d/mask" % (QOS_ROOT, i, c)
@@ -966,6 +974,8 @@ def cmd_catset(spec):
             ok, why = vsi_set(path, m)
             if not ok:
                 bad.append("llc/%d closID %d mask %s: %s" % (i, c, m, why))
+            else:
+                changed.append("llc/%d closID %d mask %s" % (i, c, m))
     worlds = vcpu_worlds()
     want = {}
     for name, r, c in spec["tags"]:
@@ -978,6 +988,7 @@ def cmd_catset(spec):
                 bad.append("vm %s world %s: setID %d %d: %s" % (name, wid, r, c, why))
         want[name] = (r, c)
     retagged = set()
+    moved = {}
     for src, dst in spec["retags"]:
         for name, ws in sorted(worlds.items()):
             for wid in ws:
@@ -985,7 +996,23 @@ def cmd_catset(spec):
                     ok, why = vsi_set("/sched/qos/setID", wid, dst[0], dst[1])
                     if not ok:
                         bad.append("vm %s world %s: setID %d %d: %s" % (name, wid, dst[0], dst[1], why))
+                    else:
+                        moved[(name, src, dst)] = moved.get((name, src, dst), 0) + 1
                     retagged.add(name)
+    for (name, src, dst), k in sorted(moved.items()):
+        changed.append("vm %s: %d vCPU(s) rmID/closID %d/%d -> %d/%d" % (name, k, src[0], src[1], dst[0], dst[1]))
+    if spec["unreserve"]:             # after the vCPUs left rmID/closID 1, 2 (user decision 2026-12-01: release the reservation)
+        for i in llc:
+            for kind in ("rmID", "closID"):
+                for n in (1, 2):
+                    path = "%s/%d/%s/%d/reserved" % (QOS_ROOT, i, kind, n)
+                    if vsi_get(path) != "1":
+                        continue
+                    ok, why = vsi_set(path, 0)
+                    if not ok:
+                        bad.append("llc/%d %s %d release: %s" % (i, kind, n, why))
+                    else:
+                        changed.append("llc/%d %s %d released" % (i, kind, n))
     st = cat_state(sorted(set(want) | retagged))
     cat_print(st)
     for c, m in spec["masks"]:
@@ -1003,11 +1030,19 @@ def cmd_catset(spec):
             left = st["vms"].get(name, {}).get(src, 0)
             if left:
                 bad.append("vm %s: %d vCPU(s) still have rmID %d closID %d" % (name, left, src[0], src[1]))
+    if spec["unreserve"]:
+        for i in llc:
+            for c in (1, 2):
+                if (st["masks"].get((i, c)) or (None, None))[1] == "1":
+                    bad.append("llc/%d closID %d: still reserved" % (i, c))
     if bad:
         for b in bad:
             out("TCGEN-CATBAD " + b)
         raise Fail("CAT not fully set: %s" % bad[0])
-    result("catset", "ok: %d LLC instance(s), %d mask(s), %d VM(s) tagged" % (len(llc), len(spec["masks"]), len(want)))
+    for ch in changed[:20]:
+        out("TCGEN-CATCHG " + ch)
+    result("catset", "ok: %d LLC instance(s), %d mask(s), %d VM(s) tagged, %s" % (
+        len(llc), len(spec["masks"]), len(want), ("%d change(s)" % len(changed)) if changed else "no change (the host was already so)"))
 
 
 def cmd_lpagewait(name, seconds):

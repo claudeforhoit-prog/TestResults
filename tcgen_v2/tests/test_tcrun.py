@@ -242,7 +242,7 @@ class TcrunBase(unittest.TestCase):
         다시 시작하지 않도록 stopped_runs 에 적었다. 로그 폴더의 로그는 남는다."""
         e = self.e
         self.assertFalse(os.path.exists(os.path.join(e.tcgen, "runs", rid)), "실행 폴더를 지움: %s" % rid)
-        self.assertNotIn(rid, e.tcrun("status", "-a")[1], "status 에 나오지 않음")
+        self.assertNotIn(rid, e.tcrun("status", "-a", "-v")[1], "status 에 나오지 않음")
         with open(os.path.join(e.tcgen, "stopped_runs")) as f:
             self.assertIn("%s %s" % (rid, chain), f.read().split("\n"))
         self.assertTrue(os.path.exists(os.path.join(e.log, "tcrun-%s-%s.log" % (rid, chain))), "로그는 남음")
@@ -565,8 +565,9 @@ class FlowTests(TcrunBase):
         self.assertLessEqual(epoch(a["end"]), epoch(b2["begin"]) + 1, "앞 케이스의 스냅샷이 끝난 뒤에 다음 케이스")
         # 리포트용 CSV: BOM, 머리글, 잡 시작은 plan 의 시각, 잡 종료는 빈 칸(성능 리포트 생성기가 정한다)
         raw, rep = self.report()
-        self.assertTrue(raw.startswith("﻿테스트 그룹,케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM,종료 기준 VM\r\n"))
-        self.assertEqual(rep[1], ["g1", "caseA", "첫 케이스, 설명", "esx01", "2026-11-20 10:14:00", "", "esx01ev01;esx01ev02", ""])
+        self.assertTrue(raw.startswith("﻿테스트 그룹,케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM,VM 역할\r\n"))
+        self.assertEqual(rep[1], ["g1", "caseA", "첫 케이스, 설명", "esx01", "2026-11-20 10:14:00", "", "esx01ev01;esx01ev02",
+                                  "esx01ev01=MAIN;esx01ev02=SUB"], "VM 역할(v2.18, 0절 D43): 자동 지정은 마지막 VM = SUB")
         self.assertEqual(rep[2][:2] + rep[2][4:6], ["g1", "caseB", "2026-11-20 10:30:00", ""])
         self.assertEqual(len(rep), 3)
         # 등록 기록: 잡이 있는 VM 마다 한 행
@@ -576,7 +577,7 @@ class FlowTests(TcrunBase):
                          [("caseA", "esx01", "esx01ev01", "2026-11-20 10:14", "registered"), ("caseA", "esx01", "esx01ev02", "2026-11-20 10:14", "registered"),
                           ("caseB", "esx01", "esx01ev01", "2026-11-20 10:30", "registered"), ("caseB", "esx01", "esx01ev02", "2026-11-20 10:30", "registered")])
         # status: 끝난 실행과 호스트에 남은 줄
-        rc, out = e.tcrun("status")
+        rc, out = e.tcrun("status", "-v")
         self.assertIn("== run %s  esx esx01 : done" % RID, out)
         self.assertIn("crontab lines on the hosts: case caseA and 1 more. To remove them: sh %s/tcrun stop esx01" % e.tcgen, out)
 
@@ -1207,7 +1208,7 @@ class MonitoringTests(TcrunBase):
         self.assertGreaterEqual(self.log_time("run finished"), epoch("2026-11-20 10:07:00"), "진행은 마지막 잡 시작 1분 뒤에 끝남")
         self.assertEqual(self.results()[0]["monitor_stop"], "")
         self.assertEqual(len(self.tc_lines("esx01ev01")), 2, "모니터링 시작 줄과 잡 줄이 남음(중지 줄은 등록하지 않음)")
-        rc, out = e.tcrun("status")
+        rc, out = e.tcrun("status", "-v")
         self.assertIn("== run %s  esx esx01 : done" % RID, out)
         self.assertIn("crontab lines on the hosts: case o1. To remove them: sh %s/tcrun stop esx01" % e.tcgen, out)
         rc, out = e.tcrun("stop")
@@ -1231,7 +1232,7 @@ class MonitoringTests(TcrunBase):
         self.assertIn("sh tcrun stop removed the crontab lines that this run left. The run is removed from tcrun status, this log stays",
                       self.log(), "로그는 남고 지운 사실을 적음")
         self.assert_gone()
-        self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
+        self.assertEqual(e.tcrun("status", "-v")[1].strip(), "no run on this jump VM")
         self.assertEqual(e.tcrun("stop")[1].strip(), "nothing to stop: tcrun status shows no run")
 
     def test_next_run_leaves_the_monitoring_of_a_case_without_stop_running(self):
@@ -1260,7 +1261,7 @@ class MonitoringTests(TcrunBase):
         self.assertEqual(self.mon_words("esx01ev01") + self.mon_words("esx01", esx=True), [["start", "g"], ["start", "h"]],
                          "중지 없음 케이스의 모니터링은 중지하지 않음")
         self.assertEqual(self.fired(cron, "esx01ev01", "mon.sh stop"), [])
-        st = e.tcrun("status")[1]
+        st = e.tcrun("status", "-v")[1]
         self.assertIn("monitoring left running (no stop in tcgen): case n1. It ends when its VMs are shut down. To stop it: sh %s/tcrun "
                       "stop esx01" % e.tcgen, st)
         rc, out = e.tcrun("stop")
@@ -1325,7 +1326,7 @@ class MonitoringTests(TcrunBase):
         self.assertRegex(st["text"], r"^all 1 case\(s\) finished\. The crontab lines of the run were removed \S+ \S+ by run %s$" % rid2)
         self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:06:00"), epoch("2026-11-20 10:22:00")])
         self.assertEqual(self.jobs(), [("o1", "esx01ev01", "2026-11-20 10:06", "registered")], "앞 실행의 등록 기록은 그대로")
-        self.assertNotIn("crontab lines on the hosts: case o1", e.tcrun("status", "-a")[1])
+        self.assertNotIn("crontab lines on the hosts: case o1", e.tcrun("status", "-a", "-v")[1])
 
     def test_case_with_the_same_name_in_the_next_run(self):
         """앞 실행이 남긴 줄 가운데 다음 실행의 케이스와 이름이 같은 케이스의 줄만 다음 실행을 시작하자마자 지운다(crontab 줄의 표시가 같기
@@ -1418,7 +1419,7 @@ class StopTests(TcrunBase):
         cron = e.start_cron()
         p = e.tcrun_bg("run", plan, "esx01")
         self.wait_text("waiting until 2026-11-20 10:20:00 to change the settings and the VM power for case h1 (job start 2026-11-20 10:30)")
-        rc, out = e.tcrun("status")
+        rc, out = e.tcrun("status", "-v")
         self.assertIn("== run %s  esx esx01 : running" % RID, out)
         self.assertIn("step=wait-prepare", out)
         rc, out = e.tcrun("stop", "esx09")
@@ -1447,7 +1448,7 @@ class StopTests(TcrunBase):
                                        "STOPPED by sh tcrun stop. Settings that this run applied stay as they are."])
         self.assertNotIn("To go on with the others", self.log(), "stop 이 줄을 지우므로 남은 줄 안내를 쓰지 않음")
         self.assert_gone()
-        self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
+        self.assertEqual(e.tcrun("status", "-v")[1].strip(), "no run on this jump VM")
         self.assertEqual(e.tcrun("stop")[1].strip(), "nothing to stop: tcrun status shows no run")
         e.put_plan(res)                                  # 같은 S 블록을 다시 붙여넣음(블록이 plan 을 다시 쓴다)
         rc, out = e.tcrun("start", plan)
@@ -1714,7 +1715,7 @@ class StopAndStatusTests(TcrunBase):
         self.assertEqual(self.jobs(), [("v1", "esx01ev01", "2026-11-20 10:12", "registered"), ("v1", "esx01ev02", "2026-11-20 10:12", "registered"),
                                        ("v1", "esx01ev01", "2026-11-20 10:12", "removed before the job start (sh tcrun stop)"),
                                        ("v1", "esx01ev02", "2026-11-20 10:12", left)])
-        status = e.tcrun("status")[1]
+        status = e.tcrun("status", "-v")[1]
         self.assertIn("== run %s  esx esx01 : stopped" % RID, status, "줄이 남은 실행은 status 에 남음")
         self.assertIn("crontab lines on the hosts: case v1. To remove them: sh %s/tcrun stop esx01" % e.tcgen, status)
         self.assertEqual(sorted(self.minutes()), [], "stop 한 실행의 시작 시각 기록은 지움")
@@ -1763,7 +1764,7 @@ class StopAndStatusTests(TcrunBase):
         self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:04:00"), epoch("2026-11-20 10:22:00")])
         self.assertEqual([x.split(" # ")[1] for x in self.tc_lines("esx01ev01")], ["tcgen n2 esx01ev01"])
         self.assertEqual(len(self.tc_lines("esx01ev02")), 1, "접속하지 못한 VM 의 줄은 남아 있음")
-        self.assertIn("crontab lines on the hosts: case n1. To remove them: sh %s/tcrun stop esx01" % e.tcgen, e.tcrun("status", "-a")[1])
+        self.assertIn("crontab lines on the hosts: case n1. To remove them: sh %s/tcrun stop esx01" % e.tcgen, e.tcrun("status", "-a", "-v")[1])
         os.remove(os.path.join(e.vm_dir("esx01ev02"), "down"))
         n1 = self.ssh_calls().count("vm esx01ev01")
         rc, out = e.tcrun("stop", "esx01")
@@ -1800,7 +1801,7 @@ class StopAndStatusTests(TcrunBase):
         self.assertEqual(e.state(RID, "esx01")["state"], "running")
         self.assertEqual(e.state(rid2, "esx01")["state"], "queued")
         self.assertTrue(os.path.isdir(os.path.join(e.tcgen, "runs", RID)), "esx01 이 진행 중이므로 실행 폴더는 남음")
-        status = e.tcrun("status")[1]
+        status = e.tcrun("status", "-v")[1]
         self.assertNotIn("esx esx02", status, "지운 호스트는 status 에 나오지 않음")
         self.assertIn("== run %s  esx esx01 : running" % RID, status)
         self.assertEqual(self.tc_lines("esx02ev01"), [])
@@ -1847,7 +1848,7 @@ class StopAndStatusTests(TcrunBase):
         self.assertNotIn("cancel", out)
         self.assertIn("files in %s : tcrun-%s-jobs.csv (which jobs are registered in crontab)" % (e.log, RID), out)
         self.wait_state("paused", seconds=300, chain="esx02")
-        rc, out = e.tcrun("status")
+        rc, out = e.tcrun("status", "-v")
         self.assertIn("== run %s  esx esx01 : running" % RID, out)
         self.assertIn("step=wait-snapshot", out)
         self.assertIn("== run %s  esx esx02 : paused" % RID, out)
@@ -1863,7 +1864,7 @@ class StopAndStatusTests(TcrunBase):
         self.assertIn("== run %s esx esx02: ended as paused, no crontab lines on the hosts. Removed from tcrun status." % RID, out)
         self.assertNotIn("esx esx03", out, "시작하지 못한 호스트에는 할 것이 없음")
         self.assertFalse(os.path.exists(os.path.join(e.tcgen, "runs", RID)), "실행 폴더를 지움")
-        self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
+        self.assertEqual(e.tcrun("status", "-v")[1].strip(), "no run on this jump VM")
 
     def test_stop_and_the_next_run_remove_the_lines_of_a_run_made_by_tcgen_2_14(self):
         """v2.14 까지의 판으로 시작한 실행(plan 형식 2, VER 2.14, LIST 줄 없음)이 남긴 줄을 v2.15 의 다음 실행과 stop 이 지운다. 판이
@@ -1935,7 +1936,7 @@ class QueueTests(TcrunBase):
         rc, out = e.tcrun("start", plan2)
         self.assertIn("queued:  run %s esx esx01   waiting for run %s of this ESX host to end (about 2026-11-20 10:09:00, 1 min after its "
                       "last job start). It starts when that has ended as done" % (rid2, RID), out)
-        rc, out = e.tcrun("status")
+        rc, out = e.tcrun("status", "-v")
         self.assertIn("== run %s  esx esx01 : running" % RID, out)
         self.assertIn("== run %s  esx esx01 : queued" % rid2, out)
         self.assertEqual(self.tc_lines("esx01ev01")[-1].split(" # ")[1], "tcgen q1 esx01ev01", "대기 중에는 아무것도 등록하지 않음")
@@ -2089,7 +2090,7 @@ class MultiHostTests(TcrunBase):
         self.assertEqual(self.fired(cron, "esx02", "mon.sh start h"), [epoch("2026-11-20 10:07:00")])
         self.assertEqual(sorted((r["case"], r["esx"], r["vm"], r["crontab"]) for r in e.jobs_rows(RID)),
                          [("k1", "esx01", "esx01ev01", "registered"), ("k2", "esx02", "esx02ev01", "registered")])
-        rc, st = e.tcrun("status")
+        rc, st = e.tcrun("status", "-v")
         self.assertIn("esx esx01 : running", st)
         self.assertIn("esx esx02 : done", st)
         self.assertIn("== run %s  esx esx01 : queued" % rid2, st)
@@ -2103,7 +2104,7 @@ class MultiHostTests(TcrunBase):
         self.assertEqual(self.tc_lines("esx01ev02"), [], "대기하다 멈춘 실행은 아무것도 등록하지 않음")
         self.assertEqual(self.tc_lines("esx01ev01"), [], "stop 은 앞 실행이 등록한 줄을 지움")
         self.assert_gone(rid2)
-        st = e.tcrun("status")[1]
+        st = e.tcrun("status", "-v")[1]
         self.assertIn("== run %s  esx esx02 : done" % RID, st, "다른 ESX 호스트의 진행은 status 에 남음")
         self.assertNotIn("esx esx01", st, "지운 호스트는 status 에 나오지 않음(not started 로도 보이지 않음)")
         e.wait_for(lambda: self.fired(cron, "esx02", "mon.sh stop h"), seconds=120, what="esx02 의 모니터링 중지(10:10)")
@@ -2182,7 +2183,7 @@ class MultiHostTests(TcrunBase):
         self.assertFalse(os.path.exists(os.path.join(e.tcgen, "minutes", ".lock")), "잠금은 남지 않음")
 
     def test_runner_that_died_is_reported_and_blocks_a_new_run_until_stop(self):
-        """진행 프로세스가 사라지면(점프 VM 재부팅 등) status 가 died 로 알린다. 그 실행의 줄이 호스트에 남아 있으므로 같은 ESX 호스트의
+        """진행 프로세스가 사라지면(점프 VM 재부팅 등) status 가 RUNNER GONE(이전 이름 died)으로 알린다. 그 실행의 줄이 호스트에 남아 있으므로 같은 ESX 호스트의
         새 실행은 stop 으로 줄을 지운 뒤에 시작한다."""
         e = self.e
         self.two_vms()
@@ -2192,26 +2193,28 @@ class MultiHostTests(TcrunBase):
         self.wait_text("waiting until 2026-11-20 10:27:00 to take the config snapshot of case z1")
         os.killpg(p.pid, signal.SIGKILL)
         p.wait()
-        rc, out = e.tcrun("status")
-        self.assertIn("== run %s  esx esx01 : died (the runner is not running any more." % RID, out)
+        rc, out = e.tcrun("status", "-v")
+        self.assertIn("== run %s  esx esx01 : runner gone (the runner ended without finishing: jump VM restart, killed or disk full." % RID, out)
+        st = e.tcrun("status")[1]
+        self.assertIn("esx esx01  RUNNER GONE  the runner ended without finishing (jump VM restart, killed or disk full)", st)
         self.assertIn("crontab lines on the hosts: case z1. To remove them: sh %s/tcrun stop esx01" % e.tcgen, out)
         res2, plan2 = self.gen([case("z2", [vm("esx01ev02", "job_a")], seq_start="10:10")], now=GEN + dt.timedelta(seconds=30))
         rid2 = res2["run_id"]
         rc, out = e.tcrun("start", plan2)
-        self.assertIn("==== esx01: not started. run %s of this ESX host ended as died and crontab lines of its case(s) are still on the hosts "
+        self.assertIn("==== esx01: not started. run %s of this ESX host ended without finishing (runner gone: jump VM restart, killed or disk full) and crontab lines of its case(s) are still on the hosts "
                       "(z1): their jobs may still start. Remove them first: sh %s/tcrun stop esx01" % (RID, e.tcgen), out)
         self.assertEqual(e.state(rid2, "esx01"), {}, "시작하지 않았으므로 같은 S 블록을 다시 붙여넣을 수 있음")
-        self.assertIn("esx esx01 : died", e.tcrun("status", "-a")[1])
+        self.assertIn("esx esx01 : runner gone", e.tcrun("status", "-a", "-v")[1])
         rc, out = e.tcrun("stop", "esx01")
-        self.assertIn("== run %s esx esx01: the runner died. Removing the crontab lines that it left on the hosts" % RID, out)
+        self.assertIn("== run %s esx esx01: ended without finishing (runner gone: jump VM restart, killed or disk full). Removing the crontab lines that it left on the hosts" % RID, out)
         self.assertEqual(self.tc_lines("esx01ev01"), [], "죽은 실행이 남긴 줄을 지움")
         self.assertEqual(self.jobs()[-1], ("z1", "esx01ev01", "2026-11-20 10:30", "removed before the job start (sh tcrun stop)"))
         self.assert_gone()
         rc, out = e.tcrun("start", plan2)
         self.assertIn("started: run %s esx esx01" % rid2, out)
         self.wait_state("done", seconds=600, rid=rid2)
-        self.assertIn("== run %s  esx esx01 : done" % rid2, e.tcrun("status")[1])
-        self.assertNotIn(RID, e.tcrun("status", "-a")[1], "stop 으로 지운 실행은 -a 에도 나오지 않음")
+        self.assertIn("== run %s  esx esx01 : done" % rid2, e.tcrun("status", "-v")[1])
+        self.assertNotIn(RID, e.tcrun("status", "-a", "-v")[1], "stop 으로 지운 실행은 -a 에도 나오지 않음")
         self.assertEqual(self.fired(cron, "esx01ev02", "job.sh"), [epoch("2026-11-20 10:10:00")])
 
     def test_unused_start_times_are_given_back_when_the_run_ends(self):
@@ -2386,9 +2389,9 @@ class CheckTests(TcrunBase):
         self.assertEqual(e.tcrun("version"), (0, core.VERSION + "\n"))
         rc, out = e.tcrun()
         self.assertEqual(rc, 2)
-        self.assertIn("usage: sh %s/tcrun check <plan> | start <plan> | run <plan> <esx> | status [-a] | stop [esx] | cat <esx> | key | "
+        self.assertIn("usage: sh %s/tcrun check <plan> | start <plan> | run <plan> <esx> | status [-a] [-v] | stop [esx] | cat <esx> | key | "
                       "version" % e.tcgen, out)
-        self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
+        self.assertEqual(e.tcrun("status", "-v")[1].strip(), "no run on this jump VM")
         self.assertEqual(e.tcrun("stop")[1].strip(), "nothing to stop: tcrun status shows no run")
         self.assertEqual(e.tcrun("stop", "-x"), (2, "tcrun stop: bad ESX host name: -x\n"))
         self.assertEqual(e.tcrun("cancel"), (2, "tcrun %s has no cancel: sh %s/tcrun stop [esx] ends the runs, removes their crontab lines "
@@ -2489,7 +2492,7 @@ class SlowRegistrationTests(TcrunBase):
         self.assertEqual(self.tc_lines("esx01ev01") + self.tc_lines("esx01ev02"), [])
         self.assertEqual(e.state(RID, "esx01")["state"], "done")
         e.wait_for(lambda: self.tc_lines("esx01ev03"), seconds=120, what="멈췄던 crontab 명령이 끝나 esx01ev03 에 줄이 들어옴")
-        self.assertIn("crontab lines on the hosts: case slow2. To remove them: sh %s/tcrun stop esx01" % e.tcgen, e.tcrun("status")[1])
+        self.assertIn("crontab lines on the hosts: case slow2. To remove them: sh %s/tcrun stop esx01" % e.tcgen, e.tcrun("status", "-v")[1])
         rc, out = e.tcrun("stop")
         self.assertIn("crontab lines of case slow2 removed (job start 2026-11-20 10:02)", out)
         self.assertEqual(self.tc_lines("esx01ev03"), [], "stop 이 늦게 들어온 줄을 지움")
@@ -2640,7 +2643,7 @@ class SlowRegistrationTests(TcrunBase):
         self.assertEqual(rows[1][:2], ["수집 시각", ""])
         self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "VM 기본 정보", "vm advanced config", "CAT", "Guest OS",
                                                        "CPU affinity"], "v2.17: CAT 상태는 vm advanced config 다음 구분")
-        self.assertEqual((t[("CAT", "L3 ways")], t[("CAT", "profile")]), (["15", "15"], ["(not set by this run)"] * 2),
+        self.assertEqual((t[("CAT", "L3 ways")], t[("CAT", "profile")]), (["15", "15"], ["none"] * 2),
                          "CAT 를 쓰지 않는 실행도 CAT 상태를 읽어 남긴다(사용자 요청 2026-11-23)")
         self.assertEqual(t[("VM 기본 정보", "기준 시각 (ESX 호스트 조회)")], [rows[1][2]] * 2)
         self.assertEqual((t[("VM 기본 정보", "power state")], t[("VM 기본 정보", "cpu")], t[("VM 기본 정보", "memory (GB)")],
@@ -2726,6 +2729,25 @@ class SlowRegistrationTests(TcrunBase):
                         "명령은 스냅샷(잡 시작 6분 전) 때 실행하고 잡 시작 2분 전보다 늦게 시작하지 않음: %s" % row[2])
         self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:14:00")])
         self.assertNotIn("vm esx01ev03", self.ssh_calls(), "전원 끔인 VM 에는 접속하지 않음")
+        # v2.18 (사용자 요청 2026-12-01 "스냅샷 명령 잘 돌아가는 지 확인할 수 있는 로그도 남기도록"): 케이스마다 한 줄, VM 마다 출력 파일
+        self.assertIn("snapshot command, case q1: ok on esx01ev01. FAILED on esx01ev02 (exit 1). not run on esx01ev03 (powered off in "
+                      "this case). Output: %s/tcrun-%s-esx01-snapcmd-001-q1-<vm>.out" % (e.log, RID), log)
+        with open(os.path.join(e.log, "tcrun-%s-esx01-snapcmd-001-q1-esx01ev02.out" % RID), encoding="utf-8") as f:
+            out2 = f.read()
+        self.assertIn("command:  %s\n" % e.gpush_cmd(), out2)
+        self.assertIn("exit:     1\n", out2)
+        self.assertIn("---- output\n", out2)
+        self.assertIn("[ERROR] property write failed HTTP 500", out2)
+        self.assertRegex(out2, r"started:  2026-11-20 10:\d\d:\d\d\nended:    2026-11-20 10:\d\d:\d\d \(\d+ s\)")
+        self.assertTrue(os.path.exists(os.path.join(e.log, "tcrun-%s-esx01-snapcmd-001-q1-esx01ev01.out" % RID)))
+        # status: 케이스마다 줄을 나눠 상태를 보인다(사용자 요청 2026-12-01 "케이스 마다 줄바꿈이나 색으로 상태 표현")
+        st = e.tcrun("status")[1]
+        self.assertIn("esx esx01  DONE", st)
+        self.assertIn("  [warn]   q1\n", st)
+        self.assertIn("job 2026-11-20 10:14:00 registered | snapshot WARN: command on vm esx01ev02 failed", st)
+        self.assertIn("| snapshot command FAILED: ok on esx01ev01. FAILED on esx01ev02 (exit 1). not run on esx01ev03 (powered off "
+                      "in this case)", st)
+        self.assertNotIn("\033[", st, "터미널이 아니면 색 없음")
 
     def test_command_is_not_run_when_no_time_is_left(self):
         """스냅샷 때 실행하는 명령이 오래 걸려 잡 시작 2분 전을 넘기면, 남은 VM 에서는 명령을 실행하지 않는다(WARN). 잡은 이미 등록돼
@@ -2755,6 +2777,46 @@ class SlowRegistrationTests(TcrunBase):
         self.assertEqual(self.results()[0]["job_start"], "2026-11-20 10:09:00")
         for name in ("esx01ev01", "esx01ev02"):
             self.assertEqual(self.fired(cron, name, "job.sh"), [epoch("2026-11-20 10:09:00")], "명령이 오래 걸려도 잡은 적은 시각에 시작")
+        self.assertIn("snapshot command, case d1: ok on esx01ev01. not run on esx01ev02 (no time left before the job start).", log)
+
+    def test_snapshot_command_on_a_bm_server(self):
+        """BM 서버(ESX 호스트 칸이 빈 케이스)도 잡 시작 전에 구성 스냅샷을 찍고 스냅샷 명령을 실행한다(사용자 2026-12-01 "BM에서도
+        config snapshot 하기로했잖아 그래서 --target auto 옵션 만든거임"). 케이스마다 결과 한 줄과 출력 파일을 남긴다."""
+        e = self.e
+        e.add_vm("bm01")
+        c1 = case("b1", [vm("bm01", "job_a")], esx="", seq_start="10:14")
+        res, plan = self.gen([c1], seq_snap_lead_min=6, seq_guest_cmd=e.gpush_cmd())
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "-", timeout=900)
+        log = self.log("noesx")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(e.gpush_runs("bm01"), 1)
+        self.assert_order(log, ["registered: case b1", "config snapshot: command on vm bm01: ok (",
+                                "command at the snapshot ok on 1 VM(s))", "snapshot command, case b1: ok on bm01. Output: "])
+        self.assertTrue(os.path.exists(os.path.join(e.log, "tcrun-%s-noesx-snapcmd-001-b1-bm01.out" % RID)))
+        st = e.tcrun("status")[1]
+        self.assertIn("esx noesx  DONE", st)
+        self.assertIn("  [done]   b1\n", st)
+        self.assertIn("| snapshot ok | snapshot command ok: bm01", st)
+
+    def test_snapshot_command_reason_when_the_case_is_not_registered(self):
+        """케이스가 등록되지 않으면 스냅샷 명령을 실행하지 않은 이유를 로그에 남기고 status 가 [FAILED] 로 보인다."""
+        e = self.e
+        self.two_vms()
+        open(os.path.join(e.vm_dir("esx01ev02"), "crontab_broken"), "w").close()
+        c1 = case("r1", [vm("esx01ev02", "job_a")], seq_start="10:10")
+        c2 = case("r2", [vm("esx01ev01", "job_a")], seq_start="10:40")
+        res, plan = self.gen([c1, c2], seq_guest_cmd=e.gpush_cmd())
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assert_order(log, ["snapshot command, case r1: not run: the case is not registered (no config snapshot)",
+                                "==== case r1 done: NOT registered", "snapshot command, case r2: ok on esx01ev01."])
+        st = e.tcrun("status")[1]
+        self.assertIn("  [FAILED] r1\n           job 2026-11-20 10:10 NOT registered | snapshot not taken: case not registered | "
+                      "snapshot command not run: case not registered", st)
+        self.assertIn("  [done]   r2\n", st)
 
     def test_snapshot_that_cannot_be_read_does_not_stop_the_case(self):
         """스냅샷을 읽지 못해도 케이스는 진행한다. 로그에 WARN 을 남기고 읽은 부분만 적는다. ESX 호스트가 없는 케이스는 Guest OS 설정만 남긴다."""
@@ -3045,7 +3107,7 @@ class WorkFolderTests(TcrunBase):
         self.assertTrue(os.path.isdir(os.path.join(e.tcgen, "minutes")))
         self.assertTrue(os.path.exists(os.path.join(e.tcgen, "runs", RID, "esx01.work", "times")))
         self.assertIn("sh %s/tcrun stop esx01" % e.tcgen, e.state(RID, "esx01")["text"])
-        self.assertIn("== run %s  esx esx01 : done" % RID, e.tcrun("status")[1])
+        self.assertIn("== run %s  esx esx01 : done" % RID, e.tcrun("status", "-v")[1])
         self.assertEqual(e.esx_adv("esx01", "/Numa/LocalityWeightActionAffinity"), "0")
         self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:14:00")])
         self.assertEqual(self.jobs(), [("f1", "esx01ev01", "2026-11-20 10:14", "registered")])
@@ -3119,7 +3181,7 @@ class DashTests(TcrunBase):
         rid2 = res2["run_id"]
         rc, out = e.tcrun("start", plan2)
         self.assertIn("queued:  run %s esx esx01" % rid2, out)
-        out = e.tcrun("status")[1]
+        out = e.tcrun("status", "-v")[1]
         self.assertIn("== run %s  esx esx01 : running" % RID, out)
         self.assertIn("== run %s  esx esx01 : queued" % rid2, out)
         rc, out = e.tcrun("stop")
@@ -3132,7 +3194,7 @@ class DashTests(TcrunBase):
         self.assertEqual(os.listdir(os.path.join(e.tcgen, "runs")), [])
         self.assertEqual(self.minutes(), {})
         self.assertEqual(cron.fired, [])
-        self.assertEqual(e.tcrun("status")[1].strip(), "no run on this jump VM")
+        self.assertEqual(e.tcrun("status", "-v")[1].strip(), "no run on this jump VM")
 
     def test_next_run_removes_the_lines_in_dash(self):
         """끝난 실행이 남긴 줄을 다음 실행이 첫 잡 시작 N분 전(여기서는 6분)에 지우고 모니터링을 끝내는 흐름."""
@@ -3357,20 +3419,23 @@ class CatTests(CatBase):
             "CAT catw15p13s2 set on esx esx01 for case k1: 2 LLC instance(s), 3 mask(s), 2 VM(s) tagged",
             "registered: case k1", "registered: case k2",
             "config snapshot: CAT catw15p13s2: L3 15 ways, LLC instances 2 (0,1), clos0=0x3 clos1=0x7ffc clos2=0x3. Check: PASS",
-            "==== case k3", "CAT: default is set at 2026-11-20 10:34:00",
+            "==== case k3", "CAT: none, the host is checked and put back where CAT is set at 2026-11-20 10:34:00",
             "closID 1  PVM       .  .  #  #  #  #  #  #  #  #  #  #  #  #  #   0x1fff",
-            "CAT default set on esx esx01 for case k3: 2 LLC instance(s), 3 mask(s), 0 VM(s) tagged",
-            "config snapshot: CAT default: L3 15 ways, LLC instances 2 (0,1), clos0=0x7fff clos1=0x1fff clos2=0x1fff. Check: PASS"])
+            "CAT none for case k3: esx esx01 had CAT set. Put back to [CAT host info] and closID/rmID 1, 2 released: 2 LLC instance(s), "
+            "3 mask(s), 0 VM(s) tagged",
+            "    changed: llc/0 closID 0 mask 0x7fff",
+            "config snapshot: CAT none: L3 15 ways, LLC instances 2 (0,1), clos0=0x7fff clos1=0x1fff clos2=0x1fff. Check: PASS"])
         self.assertNotIn("WARN", log)
         self.assertTrue(all(ord(ch) < 128 for ch in log), "로그는 ASCII")
         self.assertGreaterEqual(self.log_time("CAT catw15p13s2 set on esx"), epoch("2026-11-20 10:04:00"), "잡 시작 10분 전부터")
-        self.assertGreaterEqual(self.log_time("CAT default set on esx"), epoch("2026-11-20 10:34:00"),
+        self.assertGreaterEqual(self.log_time("CAT none for case k3"), epoch("2026-11-20 10:34:00"),
                                 "CAT 가 다른 케이스는 앞 케이스의 잡이 끝날 수 있게 그 케이스의 잡 시작 10분 전에 바꾼다")
-        self.assertEqual(len([x for x in log.splitlines() if " set on esx esx01 " in x]), 2, "k2 는 k1 과 같은 CAT: 다시 쓰지 않는다")
+        self.assertEqual(len([x for x in log.splitlines() if " set on esx esx01 " in x]), 1, "k2 는 k1 과 같은 CAT: 다시 쓰지 않는다")
         for llc in (0, 1):
             self.assertEqual(e.cat_masks("esx01", llc), {0: "0x7fff", 1: "0x1fff", 2: "0x1fff"}, "미적용: 호스트 정보의 원복값")
         self.assertEqual(set(self.vm_tags("esx01ev01") + self.vm_tags("esx01ev02")), {(0, 0)}, "VM 번호도 원복값")
-        self.assertEqual(e.cat("esx01")["reserved"].get("0/closID/1"), 1, "예약은 풀지 않는다(원복 블록과 같음)")
+        self.assertEqual(e.cat("esx01")["reserved"].get("0/closID/1"), 0, "미적용은 예약도 푼다(사용자 결정 2026-12-01)")
+        self.assertEqual(e.cat("esx01")["reserved"].get("1/rmID/2"), 0)
         raw, rows, t = self.snap("001", "k1")
         self.assertEqual(t[("CAT", "profile")], ["catw15p13s2", "catw15p13s2"])
         self.assertEqual(t[("CAT", "L3 ways")], ["15", "15"])
@@ -3383,42 +3448,58 @@ class CatTests(CatBase):
         groups = [r[0] for r in rows[1:] if r[0]]
         self.assertEqual(groups[groups.index("CAT") - 1], "vm advanced config", "CAT 구분은 vm advanced config 다음")
         raw, rows, t = self.snap("003", "k3")
-        self.assertEqual(t[("CAT", "profile")], ["default", "default"])
+        self.assertEqual(t[("CAT", "profile")], ["none", "none"])
         self.assertEqual(t[("CAT", "role")], ["-", "-"])
         self.assertEqual(t[("CAT", "rmID/closID of the vCPUs")], ["0/0 x8", "0/0 x8"])
 
-    def test_case_without_cat_gives_vms_it_powered_on_their_numbers_again(self):
-        """CAT 칸이 빈(변경 안 함) 케이스가 설정 변경으로 VM 을 다시 켜면, 새 vCPU world 에 이 실행의 마지막 CAT 번호를 다시 준다
-        (VM 을 다시 켜면 번호가 사라진다. New-ConfigSnapshot 도 이 경우를 'tags lost' 로 적는다)."""
+    def test_case_without_cat_puts_back_and_does_not_give_numbers_again(self):
+        """CAT 칸이 빈(미적용) 케이스(v2.18, 사용자 지적 2026-11-26 "cat 칸이비면 미적용인건데 왜해", 결정 2026-12-01): VM 을 다시 켜도
+        이전 CAT 번호를 다시 주지 않는다. [CAT 호스트 정보] 에 원복값이 있으면 호스트에 남은 CAT 를 되돌리고 예약을 푼다."""
+        e = self.e
+        self.two_vms()
+        c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")], "catw15p13s2",
+                      seq_start="10:14")
+        c2 = case("k2", [vm("esx01ev01", "job_a", profiles=["pin"]), vm("esx01ev02", "job_a")], seq_start="+0:30")
+        res, plan = self.gen_cat([c1, c2], seq_prep_lead_min=20)
+        self.assertEqual([x for x in self.cat_lines(res) if x.startswith("CAT ")],
+                         ["CAT 001 catw15p13s2 15 0x3 0x7ffc 0x3", "CAT 002 default 15 0x7fff 0x1fff 0x1fff"])
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assert_order(log, [
+            "==== case k2", "VM power: done. Powered on by this case: esx01ev01 esx01ev02",
+            "CAT none for case k2: esx esx01 had CAT set. Put back to [CAT host info] and closID/rmID 1, 2 released",
+            "registered: case k2",
+            "config snapshot: CAT none: L3 15 ways, LLC instances 2 (0,1), clos0=0x7fff clos1=0x1fff clos2=0x1fff. Check: PASS"])
+        self.assertNotIn("numbers given again", log)
+        self.assertNotIn("WARN", log)
+        self.assertEqual(set(self.vm_tags("esx01ev01") + self.vm_tags("esx01ev02")), {(0, 0)})
+        self.assertEqual(e.cat_masks("esx01", 1), {0: "0x7fff", 1: "0x1fff", 2: "0x1fff"})
+        raw, rows, t = self.snap("002", "k2")
+        self.assertEqual(t[("CAT", "profile")], ["none", "none"])
+        self.assertEqual(t[("CAT", "check")], ["PASS", "PASS"])
+
+    def test_case_without_cat_and_without_host_info_warns_when_cat_is_left(self):
+        """[CAT 호스트 정보] 에 원복값이 없는 호스트: 미적용 케이스는 바꾸지 않고, 구성 스냅샷이 남은 CAT(예약)를 WARN 으로 기록한다.
+        VM 을 다시 켜도 번호를 다시 주지 않는다."""
         e = self.e
         self.two_vms()
         c1 = cat_case("k1", [cat_vm("esx01ev01", "job_a", "PVM"), cat_vm("esx01ev02", "job_a", "SVM")], "catw15p13s2",
                       seq_start="10:14")
         c2 = case("k2", [vm("esx01ev01", "job_a", profiles=["pin"]), vm("esx01ev02", "job_a")], seq_start="+0:16")
-        res, plan = self.gen_cat([c1, c2])
+        res, plan = self.gen_cat([c1, c2], cat_hosts="")
         self.assertEqual([x for x in self.cat_lines(res) if x.startswith("CAT ")], ["CAT 001 catw15p13s2 15 0x3 0x7ffc 0x3"])
         e.start_cron()
-        p = e.tcrun_bg("run", plan, "esx01")
-        self.wait_log("CAT catw15p13s2 set on esx esx01 for case k1", seconds=600)
-        first = self.vm_tags("esx01ev01")
-        self.assertEqual(set(first), {(1, 1)})
-        self.wait_state("done", seconds=900)
-        p.wait(timeout=60)
+        rc, out = e.tcrun("run", plan, "esx01", timeout=900)
         log = self.log()
-        self.assert_order(log, [
-            "==== case k2", "VM power: done. Powered on by this case: esx01ev01 esx01ev02",
-            "CAT: case k2 has no CAT of its own and powered on esx01ev01 esx01ev02: their vCPUs get the numbers of the last CAT of "
-            "this run (catw15p13s2) again",
-            "CAT catw15p13s2: numbers given again on esx esx01: 2 LLC instance(s), 0 mask(s), 2 VM(s) tagged",
-            "registered: case k2",
-            "config snapshot: CAT catw15p13s2: L3 15 ways, LLC instances 2 (0,1), clos0=0x3 clos1=0x7ffc clos2=0x3. Check: PASS"])
-        self.assertNotIn("WARN", log)
-        self.assertEqual(set(self.vm_tags("esx01ev01")), {(1, 1)}, "다시 켠 VM 의 새 world 에도 PVM 번호")
-        self.assertEqual(set(self.vm_tags("esx01ev02")), {(2, 2)})
-        self.assertEqual(e.cat_masks("esx01", 1), {0: "0x3", 1: "0x7ffc", 2: "0x3"})
+        self.assertEqual(rc, 0, self.ctx(out))
+        self.assertIn("WARN CAT before the job of case k2: WARN: CAT is set on the host (reserved: llc/0 closID 1 llc/0 closID 2 "
+                      "llc/1 closID 1 llc/1 closID 2), this case has none. [CAT host info] has no line for this host, so tcrun cannot "
+                      "put it back", log)
+        self.assertEqual(set(self.vm_tags("esx01ev01")), {(0, 0)}, "번호를 다시 주지 않음")
         raw, rows, t = self.snap("002", "k2")
-        self.assertEqual(t[("CAT", "role")], ["PVM", "SVM"])
-        self.assertEqual(t[("CAT", "check")], ["PASS", "PASS"])
+        self.assertEqual(t[("CAT", "profile")], ["unknown (CAT set, not by this run)"] * 2)
 
     def test_way_mismatch_is_a_warning_and_nothing_is_changed(self):
         """호스트의 L3 way 수와 프로파일의 way 수가 다르면 catset 이 아무것도 바꾸지 않는다. tcrun 은 WARN 을 남기고 케이스를 진행한다.
@@ -3541,9 +3622,9 @@ class CatOpsTests(CatBase):
         self.assertIn("config snapshot: VCF Operations: esx esx01: metric Cat_Profile_Code 1302 written", log)
         self.assertNotIn("WARN", log)
 
-    def test_state_only_when_this_run_did_not_set_cat(self):
-        """CAT 칸이 빈 실행: 지금 상태(LLC Instances, Masks, Tagging, L3 Ways)만 기록한다. Profile, Applied At 과 지표는 그대로 둔다
-        (set_cat_qos 가 남긴 기록을 덮지 않는다)."""
+    def test_case_without_cat_writes_profile_none_and_the_time_of_the_check(self):
+        """CAT 칸이 빈(미적용) 케이스: Profile none, Applied At = 확인 시각, 지표 Cat_Profile_Code 0 (사용자 결정 2026-12-01
+        "실험기록에 cat 조건이 없으면 profile none 으로 표기 및 확인시각 업데이트 실험전에 config snapshot 하기로했으니까 같이하면 됨")."""
         e = self.e
         self.two_vms()
         c1 = case("k1", [vm("esx01ev01", "job_a")], seq_start="10:10")
@@ -3553,10 +3634,11 @@ class CatOpsTests(CatBase):
         rc, out = e.tcrun("run", plan, "esx01", timeout=900)
         self.assertEqual(rc, 0, self.ctx(out))
         cat = dict((k.split("|", 2)[2], v) for k, v in root(self.ops.props["host-esx01"], "Custom Configuration|CAT|").items())
-        self.assertEqual(cat, {"LLC Instances": "2 (0,1)", "Masks": "clos0=0x7fff clos1=0x1fff clos2=0x1fff",
-                               "Tagging": "esx01ev01 0/0x8", "L3 Ways": "15"})
-        self.assertNotIn("host-esx01", self.ops.stats)
-        self.assertIn("config snapshot: CAT not set by this run: L3 15 ways", self.log())
+        self.assertRegex(cat.pop("Applied At"), r"^2026-11-20 10:0[0-9]:\d\d KST$", "확인 시각")
+        self.assertEqual(cat, {"Profile": "none", "LLC Instances": "2 (0,1)", "Masks": "clos0=0x7fff clos1=0x1fff clos2=0x1fff",
+                               "Tagging": "esx01ev01 0/0x8", "Verify": "PASS (no CAT set)", "L3 Ways": "15"})
+        self.assertEqual(self.ops.stats.get("host-esx01"), {"Custom Metrics|Config|Cat_Profile_Code": 0})
+        self.assertIn("config snapshot: CAT none: L3 15 ways", self.log())
 
 
 class CatDashTests(CatBase):
