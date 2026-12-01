@@ -41,6 +41,57 @@ def ref_patterns(text):
     return [p.strip().lower() for p in re.split(r'[;,]', str(text or '')) if p.strip()]
 
 
+ROLES = ('MAIN', 'SUB', 'BM')     # MAIN · BM = TAT 측정 VM(서버), SUB = 동시 실행 잡 VM
+
+
+def parse_roles(text):
+    """VM 역할 글 'vm01=MAIN;vm02=MAIN;vm03=SUB' → ([(이름 · 패턴, 역할)], 읽지 못한 조각 목록). 구분은 ; 또는 , · 대소문자 무시."""
+    out, bad = [], []
+    for part in re.split(r'[;,]', str(text or '')):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, role = part.rpartition('=')
+        role = role.strip().upper()
+        if not sep or not name.strip() or role not in ROLES:
+            bad.append(part)
+            continue
+        out.append((name.strip().lower(), role))
+    return out, bad
+
+
+def auto_roles(names, host='', refs=None):
+    """VM 역할 자동 지정(사용자가 나중에 바꿀 수 있는 처음 값). names: VM 이름 목록(순서대로).
+    VM 이 여러 개면 마지막 VM = SUB, 그 앞의 VM = MAIN. 하나면 MAIN(이름이 호스트 이름과 같으면 BM).
+    refs(이전 판의 종료 기준 VM)가 있으면 그 VM = MAIN, 나머지 = SUB."""
+    names = [n for n in dict.fromkeys(str(x).strip() for x in names) if n]
+    if not names:
+        return []
+    if refs:
+        hit = [n for n in names if ref_match(n, refs)]
+        if hit:
+            return [(n.lower(), 'MAIN' if n in hit else 'SUB') for n in names]
+    if len(names) == 1:
+        h = str(host or '').strip().lower().split('.')[0]
+        return [(names[0].lower(), 'BM' if h and names[0].lower().split('.')[0] == h else 'MAIN')]
+    return [(n.lower(), 'MAIN') for n in names[:-1]] + [(names[-1].lower(), 'SUB')]
+
+
+def listed_vms(text):
+    """케이스 정보의 VM 열에 이름을 그대로 적은 VM 목록(와일드카드가 하나라도 있으면 빈 목록: 이름을 알 수 없다)."""
+    names = [p.strip() for p in re.split(r'[;,]', str(text or '')) if p.strip()]
+    return [] if any(ch in n for n in names for ch in '*?') else names
+
+
+def roles_text(pairs):
+    return ';'.join(f'{n}={r}' for n, r in pairs)
+
+
+def role_of(name, pairs):
+    """VM 이름의 역할(MAIN · SUB · BM) 또는 ''. 먼저 적은 것이 우선."""
+    return next((r for p, r in pairs or [] if ref_match(name, [p])), '')
+
+
 def ref_match(name, refs):
     """종료 기준 VM 이름 · 패턴과 맞는지. 와일드카드(* ?)가 없는 낱말은 이름에 그 글자가 들어 있으면 맞다(예: vm01)."""
     n = str(name).lower().split('.')[0]
@@ -77,7 +128,7 @@ def tat_sets(tat_jobs, start, hosts=None, until=None):
 def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
     """종료 시각 자동 감지. 반환: (종료 시각 또는 None, 설명, {VM: 종료 시각}, TAT 측정 VM 목록).
     1순위 잡 TAT 원장: VM 마다 케이스 잡 시작 앞뒤 2분 안에 시작한 첫 세트(TAT 측정 세트)의 마지막 잡 종료 시각.
-      refs(종료 기준 VM)를 주면 그 VM 들만, 없으면 세트 평균 실행 시간이 가장 긴 세트의 50% 이상인 VM 들(짧은 동시 실행 잡의 VM 은 뺀다).
+      refs(TAT 측정 VM: 역할이 MAIN · BM 인 VM)를 주면 그 VM 들만, 없으면 케이스 시작 때 잡을 시작한 VM 전부.
       케이스 종료 = 그 VM 들의 종료 가운데 가장 늦은 시각. VM 마다의 종료 시각도 돌려준다.
     2순위 CPU 사용률: TAT 원장에 기준 VM 의 잡이 없으면 VM 마다 CPU 사용률이 기준값 아래로 10분 이상 이어지기 시작한 분(_cpu_end).
     3순위 AnonPages: CPU 사용률 지표가 없으면(THP 만 수집) 메모리 반환 시점(_mem_end). 반환이 없으면 데이터 마지막 시각."""
@@ -111,9 +162,6 @@ def detect_end(df, start, refs=None, tat_jobs=None, hosts=None, until=None):
                          f'{(near["start"] - pd.Timestamp(start)).total_seconds() / 60:+.0f}분 차이 ({near["start"]:%Y-%m-%d %H:%M:%S})')
     elif not sets:
         notes.append('TAT 원장 없음')
-    if sets and not refs:                      # 기준 VM 을 정하지 않았으면 TAT 측정 세트로 볼 만큼 긴 세트의 VM 만
-        top = max(v['mean'] for v in sets.values())
-        sets = {h: v for h, v in sets.items() if v['mean'] >= top * 0.5}
     vm_ends = {}
     if sets:
         for h, v in sorted(sets.items()):

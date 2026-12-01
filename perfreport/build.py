@@ -73,6 +73,7 @@ CASE_COLUMNS = {
     'end': ['잡 종료 시각', '종료 시각', '종료', 'end', 'job_end'],
     'vms': ['VM', 'VM 이름', '대상 VM', 'vms', 'vm'],          # 선택: VM 이름 또는 패턴 (; 로 구분)
     'group': ['테스트 그룹', '테스트그룹', '그룹', 'group', 'test group'],   # 선택: 그룹마다 HTML 1개
+    'roles': ['VM 역할', 'vm 역할', 'VM역할', 'vm_roles', 'vm roles', 'roles'],       # 선택: vm01=MAIN;vm02=MAIN;vm03=SUB (서버 단독은 bm01=BM)
     'end_refs': ['종료 기준 VM', '기준 VM', 'end_ref_vm', 'end ref vm'],     # 선택: 종료 시각을 비웠을 때 판단할 VM (; 로 구분)
 }
 
@@ -136,7 +137,11 @@ def cases_from_csv(path):
                       'host': r[col['host']].strip(), 'start': st, 'end': en, 'end_auto': auto,
                       'vms': r[col['vms']].strip() if col['vms'] else '',
                       'group': r[col['group']].strip() if col['group'] else '',
-                      'end_refs': r[col['end_refs']].strip() if col['end_refs'] else ''})
+                      'end_refs': r[col['end_refs']].strip() if col['end_refs'] else '',
+                      'roles_text': r[col['roles']].strip() if col.get('roles') else ''})
+        bad = runwin.parse_roles(cases[-1]['roles_text'])[1]
+        if bad:
+            errs.append(f'{i + 2}행 {cid}: VM 역할을 읽지 못함 ({", ".join(bad)}). 예: vm01=MAIN;vm02=MAIN;vm03=SUB (역할은 MAIN · SUB · BM)')
     if errs:
         raise SystemExit('케이스 정보 파일 오류\n  ' + '\n  '.join(errs))
     ids = [c['id'] for c in cases]
@@ -370,7 +375,7 @@ def default_workers():
 def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analysis=None, log=print,
             split_dir=None, report=True, margin_s=None, roles=None, include_unassigned=True,
             palette=None, chart_width_cm=None, workers=None, selection=None, to_gb=False, to_gbps=False,
-            tat_baseline=None, tat_baseline_note='', end_ref_vms='', on_case_error=None, only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None, case_ends=None,
+            tat_baseline=None, tat_baseline_note='', end_ref_vms='', on_case_error=None, case_roles=None, only=None, case_desc=None, case_baselines=None, case_vms=None, vm_filter=None, case_ends=None,
             make_docs=True, make_html=True, compare=None, prior_dirs=None, case_refs=None, write_summary=True,
             baselines=None, summary_only=False):
     """케이스 정보 CSV + 데이터 폴더 방식. 데이터 폴더의 모든 파일을 읽어 케이스마다 호스트·잡 실행 구간으로 잘라 쓴다.
@@ -398,6 +403,8 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
                     그 요약을 만들어 TAT(적은 값이 없을 때) · phase · 지표 비교에 쓴다.
     baselines: 등록한 기준선 전부(목록). 비교 리포트 케이스 · 비교 기준 케이스의 'baseline:<이름>' 을 이 목록에서 찾는다.
     summary_only: 문서 · HTML 없이 케이스 요약만 남긴다 (기준선 대표 케이스 계산용).
+    case_roles: {케이스명: VM 역할 글} 화면에서 정한 VM 역할(vm01=MAIN;vm03=SUB). 케이스 정보 파일의 VM 역할 열보다 먼저다.
+                MAIN · BM = TAT 측정 VM, SUB = 동시 실행 잡 VM. 역할이 없는 케이스는 종료 기준 VM(이전 판의 열 · 옵션)을 MAIN 으로 읽는다.
     on_case_error: 케이스 하나가 실패했을 때(데이터 없음 · 종료 시각 감지 실패 등) 부르는 함수 (케이스명, 오류 글) → True 면 그 케이스를
                    건너뛰고 나머지를 계속 만든다, False 면 중단. 주지 않으면 이전처럼 첫 실패에서 중단한다."""
     from . import __version__
@@ -420,6 +427,24 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
             if e <= c['start']:
                 raise SystemExit(f'{c["id"]}: 화면에서 적은 잡 종료 시각({e})이 잡 시작 시각({c["start"]})보다 앞섬')
             c['end'], c['end_auto'] = e, False
+    for c in cases:              # VM 역할: 화면 값 → 케이스 정보 파일의 VM 역할 열 → (없으면) 종료 기준 VM 을 MAIN 으로
+        txt = (case_roles or {}).get(c['id'])
+        txt = c.get('roles_text', '') if txt is None else txt
+        pairs, bad = runwin.parse_roles(txt)
+        if bad:
+            raise SystemExit(f'{c["id"]}: VM 역할을 읽지 못함 ({", ".join(bad)}). 예: vm01=MAIN;vm02=MAIN;vm03=SUB (역할은 MAIN · SUB · BM)')
+        if not pairs:            # 자동 지정(처음 값): VM 열에 이름을 적은 케이스는 마지막 VM = SUB · 그 앞 = MAIN, 종료 기준 VM 이 있으면 그 VM = MAIN · 나머지 = SUB
+            refs0 = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
+            pairs = runwin.auto_roles(runwin.listed_vms(c.get('vms')), c.get('host'), refs0)
+            c['roles_auto'] = bool(pairs)
+            if not pairs:
+                pairs = [(p, 'MAIN') for p in refs0]
+        c['roles'] = pairs
+        tat = [p for p, r_ in pairs if r_ in ('MAIN', 'BM')]
+        subs = [p for p, r_ in pairs if r_ == 'SUB']
+        c['sub_only'] = bool(subs and not tat)
+        c['tat_refs'] = subs if c['sub_only'] else tat          # TAT 측정 VM 패턴. SUB 만 정한 케이스는 SUB 의 첫 세트가 TAT
+        c['sub_refs'] = [] if c['sub_only'] else subs
     all_cases = cases            # 종료 시각 감지는 만들지 않는 케이스의 시작 시각도 경계로 쓴다
     priors = {}
     base_info = {}               # 기준선 이름 → 대표 케이스 요약 (basedata.ensure)
@@ -580,19 +605,19 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
                                      f'종료 시각은 TAT 로그나 CPU 사용률 지표로 찾는데, 이 케이스의 호스트 · VM 에 맞는 TAT 로그와 지표 데이터 파일이 없음'
                                          + (' (phase 로그는 종료 시각 판정에 쓰지 않음)' if phase_jobs else '') + job_hint(c, tat_jobs, None))
                 pdf = ingest.load_case(probe, profiles)[0] if probe['sources'] else empty_frame()
-                refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
+                refs = c['tat_refs']
                 end, why, vm_ends, tat_vms = runwin.detect_end(pdf, c['start'], refs=refs, tat_jobs=tat_jobs, hosts=jh, until=c['end'])
                 if end is None:
                     raise SystemExit(f'{c["id"]}: 종료 시각 자동 감지 실패 ({why}). 케이스 정보에 잡 종료 시각을 적는다.'
                                      + (job_hint(c, tat_jobs, phase_jobs) if not probe['sources'] else ''))
                 c['end'], c['end_reason'], c['vm_ends'] = end, why, vm_ends
-                if tat_vms:
+                if tat_vms and refs:
                     c['tat_vms'] = tat_vms
                 log(f'[종료 감지] {c["id"]}: {end} ({why})')
                 if len(vm_ends) > 1:
                     log(f'[종료 감지] {c["id"]}: VM 별 종료 ' + ' · '.join(f'{k} {v}' for k, v in vm_ends.items()))
             elif tat_jobs:                         # 종료 시각을 적은 케이스: 종료 기준 VM 을 정했으면 그 VM 만 TAT 측정 잡 대상
-                refs = runwin.ref_patterns(c.get('end_refs') or end_ref_vms)
+                refs = c['tat_refs']
                 if refs:
                     hs = sorted({j['host'].lower().split('.')[0] for j in tat_jobs if runwin.ref_match(j['host'], refs)})
                     if hs:
@@ -643,6 +668,12 @@ def run_csv(cases_csv, data_dir, out_dir=None, title=None, baseline=None, analys
     if tat_jobs:                 # 잡 TAT 원장: TAT 측정 잡 · 동시 실행 잡을 기록 내용으로 구분해 케이스에 연결
         jobs_mod.assign(cases, tat_jobs, log)
     for c in cases:
+        if c.get('_job_error'):                # VM 역할을 정하지 않아 TAT 측정 VM 을 알 수 없는 케이스
+            try:
+                raise SystemExit(c.pop('_job_error'))
+            except SystemExit as e:
+                case_failed(c, e)
+            continue
         if c.get('job_only') and not c.get('jobs') and not c.get('phase'):
             try:
                 raise SystemExit(f'{c["id"]}: 데이터 없음: 지표 데이터 파일이 없고, 잡 TAT 원장 · phase 소요 시간 CSV 에도 이 케이스의 실행 구간에 맞는 잡이 없다.'

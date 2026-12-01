@@ -15,7 +15,7 @@ from . import profiles as profiles_mod
 from . import summary as summary_mod
 
 PREFIX = 'baseline:'          # 비교 리포트 · 비교 기준 케이스 목록에서 기준선을 가리키는 id (baseline:<이름>)
-FIELDS = ('data', 'host', 'start', 'end', 'vms')
+FIELDS = ('data', 'host', 'start', 'end', 'vms', 'roles')      # roles: 대표 케이스의 VM 역할 (vm01=MAIN;vm02=SUB)
 
 
 def has_data(b):
@@ -92,8 +92,8 @@ def ensure(b, log=print, to_gb=False, to_gbps=False, end_ref_vms=''):
         cpath = os.path.join(d, 'baseline_case.csv')
         with open(cpath, 'w', encoding='utf-8-sig', newline='') as f:
             w = csv.writer(f)
-            w.writerow(['케이스명', '설명', '호스트 이름', '잡 시작 시각', '잡 종료 시각', 'VM'])
-            w.writerow([name, f'기준선 {name} 대표 케이스', b['host'], b['start'], b.get('end') or '', b.get('vms') or ''])
+            w.writerow(['케이스명', '설명', '호스트 이름', '잡 시작 시각', '잡 종료 시각', 'VM', 'VM 역할'])
+            w.writerow([name, f'기준선 {name} 대표 케이스', b['host'], b['start'], b.get('end') or '', b.get('vms') or '', b.get('roles') or ''])
         from .build import run_csv
         keep = []
         try:
@@ -101,7 +101,7 @@ def ensure(b, log=print, to_gb=False, to_gbps=False, end_ref_vms=''):
                     to_gb=to_gb, to_gbps=to_gbps, end_ref_vms=end_ref_vms, workers=1)
         except SystemExit as e:
             raise SystemExit(f'기준선 {name}: 대표 케이스 데이터로 요약을 만들지 못함 ({e}). '
-                             f'탭 2 기준선의 데이터 경로 · 호스트 이름 · 잡 시작 시각 · 잡 종료 시각을 확인하십시오.')
+                             f'탭 2 기준선의 데이터 경로 · 호스트 이름 · 잡 시작 시각 · 잡 종료 시각 · VM 역할을 확인하십시오.')
         for m in keep:
             if m.startswith(('[종료 감지]', '[잡]', '[phase]', '[읽기]')):
                 log(f'[기준선 {name}] {m}')

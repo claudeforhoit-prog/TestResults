@@ -28,6 +28,8 @@ VMS = {'esx01': ['esx01-vm01', 'esx01-vm02', 'esx01-vm03', 'esx01-vm04'],
        'hv-node7': ['app-a', 'app-b', 'db-main', 'batch']}       # 호스트마다 VM 이름 규칙이 다르다
 VM_PATTERN = {'esx01': '', 'hv-node7': 'app-*;db-main;batch'}  # 케이스 정보 CSV 의 VM 열 (이름 규칙이 호스트와 무관할 때)
 FILE = {'esx01': 'esx01', 'hv-node7': 'node7'}
+# 케이스 정보 CSV 의 VM 역할 열: MAIN = TAT 측정 VM, SUB = 동시 실행 잡 VM (잡 TAT 원장이 있는 케이스만)
+ROLE = {'CASE-A': 'vm01=MAIN;vm02=SUB', 'CASE-B': 'vm01=MAIN;vm03=MAIN;vm02=SUB'}
 GROUP = {'CASE-A': 'tuning', 'CASE-B': 'tuning', 'CASE-C': 'host-compare'}   # 테스트 그룹: 그룹마다 HTML 1개
 
 
@@ -153,7 +155,7 @@ def main():
     make_log('hv-node7', rng)
     make_phase()
     make_tat()
-    pd.DataFrame([{'테스트 그룹': GROUP[c[0]], '케이스명': c[0], '설명': c[1], '호스트 이름': c[2], '잡 시작 시각': c[3], '잡 종료 시각': c[4], 'VM': VM_PATTERN[c[2]]}
+    pd.DataFrame([{'테스트 그룹': GROUP[c[0]], '케이스명': c[0], '설명': c[1], '호스트 이름': c[2], '잡 시작 시각': c[3], '잡 종료 시각': c[4], 'VM': VM_PATTERN[c[2]], 'VM 역할': ROLE.get(c[0], '')}
                   for c in CASES]).to_csv(os.path.join(HERE, 'sample_cases.csv'), index=False, encoding='utf-8-sig')
     print('완료:', OUT)
 

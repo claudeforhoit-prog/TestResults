@@ -198,7 +198,24 @@ def unit_checks(tmp):
     add('vm01', 'sim', t0 + pd.Timedelta(seconds=12300), 9000)       # 같은 종류의 다음 실행
     for k in range(4):
         add('vm02', 'load', t0 + pd.Timedelta(seconds=5 + 3000 * k), 2900)
-    c = jobs.classify({'id': 'T', 'start': t0, 'end': t0 + pd.Timedelta(seconds=12600)}, rows)
+    c = jobs.classify({'id': 'T', 'start': t0, 'end': t0 + pd.Timedelta(seconds=12600), 'tat_vms': ['vm01'], 'sub_refs': ['vm02']}, rows)
+    cn = jobs.classify({'id': 'T', 'start': t0, 'end': t0 + pd.Timedelta(seconds=12600)}, rows)
+    check('잡: VM 역할이 없고 VM 이 둘 이상이면 마지막 VM = SUB, 그 앞의 VM = MAIN 으로 자동 지정',
+          cn.get('auto_roles') == [('vm01', 'MAIN'), ('vm02', 'SUB')] and [m['hosts'] for m in cn['mains']] == [['vm01']] and [g['host'] for g in cn['conc']] == ['vm02'], str(cn.get('auto_roles')))
+    check('VM 역할 자동 지정: VM 열 순서의 마지막 = SUB, 하나면 MAIN, 호스트 이름과 같으면 BM, 종료 기준 VM 이 있으면 그 VM = MAIN',
+          runwin.auto_roles(['h1vm01', 'h1vm02', 'h1vm03']) == [('h1vm01', 'MAIN'), ('h1vm02', 'MAIN'), ('h1vm03', 'SUB')]
+          and runwin.auto_roles(['h1vm01']) == [('h1vm01', 'MAIN')] and runwin.auto_roles(['bm01'], 'bm01') == [('bm01', 'BM')]
+          and runwin.auto_roles(['a1', 'a2', 'a3'], '', ['a3']) == [('a1', 'SUB'), ('a2', 'SUB'), ('a3', 'MAIN')] and runwin.listed_vms('app-*;db') == [])
+    # SUB 의 TAT: MAIN 잡 시작(10초 전 포함) ~ MAIN 잡 종료 사이에 시작한 세트의 세트 평균을 다시 평균. MAIN 종료 뒤 시작한 세트는 뺀다
+    sv = [dict(j) for j in rows if j['host'] == 'vm01' and j['start'] < t0 + pd.Timedelta(seconds=100)]
+    for k, (st_, m_) in enumerate([(-5, 1000), (3000, 1100), (6000, 1200), (12100, 9000)]):
+        sv += [{'host': 'vm03', 'code': 'reg', 'info': f'reg_{q + 1}_of_4', 'start': t0 + pd.Timedelta(seconds=st_ + q), 'end': t0 + pd.Timedelta(seconds=st_ + q + m_),
+                'elapsed': float(m_ + 10 * q), 'row': {}} for q in range(4)]
+    cs_ = jobs.classify({'id': 'S', 'start': t0, 'end': t0 + pd.Timedelta(hours=8), 'tat_vms': ['vm01'], 'sub_refs': ['vm03']}, sv)
+    g_ = cs_['conc'][0]
+    check('잡: SUB TAT 는 MAIN 잡 구간 중 시작한 세트의 세트 평균을 평균 (구간 밖 세트 제외)', g_['tat_sets'] == 3 and g_['sets'] == 4 and g_['mean'] == 1115.0, str({k: g_[k] for k in ('mean', 'tat_sets', 'sets')}))
+    so = jobs.classify({'id': 'O', 'start': t0, 'end': t0 + pd.Timedelta(hours=8), 'tat_vms': ['vm03']}, [j for j in sv if j['host'] == 'vm03'])
+    check('잡: SUB 만 실행한 케이스는 케이스 시작 때 시작한 첫 세트가 TAT', len(so['mains']) == 1 and so['mains'][0]['tat'] == 1015.0 and not so['conc'], str(so['mains'])[:200])
     # TAT 측정 잡 판정은 기록만: 케이스 종료 시각이 훨씬 뒤여도(실행 구간의 절반에 못 미쳐도) 케이스 시작 때 시작한 세트는 TAT 측정 잡
     quick = [{'host': 'vm09', 'code': 'sim', 'info': f'sim_{k + 1}_of_4', 'start': t0 + pd.Timedelta(seconds=k), 'end': t0 + pd.Timedelta(seconds=900 + k),
               'elapsed': 900.0 + k, 'row': {}} for k in range(4)]
@@ -232,7 +249,9 @@ def unit_checks(tmp):
     tj2 = tj + [{'host': 'vm02', 'code': 'load', 'start': t0 + pd.Timedelta(seconds=5), 'end': t0 + pd.Timedelta(minutes=50), 'elapsed': 2995.0},
                 {'host': 'vm02', 'code': 'load', 'start': t0 + pd.Timedelta(minutes=51), 'end': t0 + pd.Timedelta(minutes=150), 'elapsed': 5940.0}]
     end, why, vme, tv = runwin.detect_end(df, t0, tat_jobs=tj2)
-    check('종료 시각: 기준 VM 이 없으면 TAT 측정 세트의 VM 만 (동시 실행 잡 VM 제외)', end == t0 + pd.Timedelta(minutes=102) and tv == ['vm01'], f'{end} {tv}')
+    check('종료 시각: TAT 측정 VM 을 정하지 않으면 케이스 시작 때 잡을 시작한 VM 전부 (길이로 추정하지 않음)', end == t0 + pd.Timedelta(minutes=102) and tv == ['vm01', 'vm02'], f'{end} {tv}')
+    end, why, vme, tv = runwin.detect_end(df, t0, refs=['vm01'], tat_jobs=tj2)
+    check('종료 시각: TAT 측정 VM(MAIN)을 정하면 그 VM 의 세트 종료', end == t0 + pd.Timedelta(minutes=102) and tv == ['vm01'], f'{end} {tv}')
     tj3 = tj + [{'host': 'vm02', 'code': 'sim', 'start': t0 + pd.Timedelta(seconds=k), 'end': t0 + pd.Timedelta(minutes=120 + k), 'elapsed': 7200.0 + 60 * k}
                 for k in range(4)]
     end, why, vme, tv = runwin.detect_end(df, t0, refs=['vm01', 'vm02'], tat_jobs=tj3)
@@ -426,7 +445,7 @@ def main():
                  "if __name__=='__main__':\n"
                  "    base=sys.argv[1]; os.makedirs(base); os.environ['PERFREPORT_DATA']=os.path.join(base,'pd')\n"
                  "    b1={'name':'BM-1','kind':'BM','tat':'','data':os.path.join(base,'..','bm','data'),'host':'bm01','start':'2026-01-05 10:00:00'}\n"
-                 "    b2={'name':'VM-B','kind':'VM','tat':'13800','data':'samples/sample_data','host':'esx01','start':'2026-01-05 15:00:00','end':'2026-01-05 19:00:00'}\n"
+                 "    b2={'name':'VM-B','kind':'VM','tat':'13800','data':'samples/sample_data','host':'esx01','start':'2026-01-05 15:00:00','end':'2026-01-05 19:00:00','roles':'vm01=MAIN;vm03=MAIN;vm02=SUB'}\n"
                  "    spec={'title':'bl cmp','cases':[{'id':'baseline:BM-1','name':'BM'},{'id':'CASE-A','name':'tA'}],'metrics':[{'metric':'TAT'}],'baseline':{'name':'BM-1','value':0,'has_data':True},'word':True,'html':False}\n"
                  "    L=[]\n"
                  "    r1=run_csv('samples/sample_cases.csv','samples/sample_data',out_dir=os.path.join(base,'o1'),log=L.append,workers=1,only=['CASE-A','CASE-B'],make_html=False,"
@@ -452,7 +471,7 @@ def main():
                  "if __name__=='__main__':\n"
                  "    base=sys.argv[1]; os.makedirs(base); os.environ['PERFREPORT_DATA']=os.path.join(base,'pd')\n"
                  "    b1={'name':'BM-1','kind':'BM','tat':'','data':os.path.join(base,'..','bm','data'),'host':'bm01','start':'2026-01-05 10:00:00'}\n"
-                 "    b2={'name':'VM-B','kind':'VM','tat':'13800','data':'samples/sample_data','host':'esx01','start':'2026-01-05 15:00:00','end':'2026-01-05 19:00:00'}\n"
+                 "    b2={'name':'VM-B','kind':'VM','tat':'13800','data':'samples/sample_data','host':'esx01','start':'2026-01-05 15:00:00','end':'2026-01-05 19:00:00','roles':'vm01=MAIN;vm03=MAIN;vm02=SUB'}\n"
                  "    b3={'name':'NUM','kind':'BM','tat':'12500'}\n"
                  "    bo=lambda b:{'name':b['name'],'kind':b['kind'],'value':b.get('tat') or 0,'has_data':bool(b.get('data'))}\n"
                  "    spec={'title':'multi cmp','cases':[{'id':'CASE-A','name':'tA'},{'id':'CASE-B','name':'tB'}],"

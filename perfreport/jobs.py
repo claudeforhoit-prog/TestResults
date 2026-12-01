@@ -13,7 +13,9 @@
   - 세트 = 같은 Job_code · 같은 hostname 에서 시작 시각이 10초 안인 잡 묶음.
   - TAT 측정 잡 = VM(Job_code · hostname)마다, 케이스 잡 시작 시각 앞뒤 2분 안에 시작한 세트 가운데 가장 먼저 시작한 세트(첫 세트).
     판정은 TAT 로그의 기록만 쓴다: 케이스의 잡 종료 시각 · 실행 구간 길이(자동 감지 포함)는 쓰지 않는다. 빨리 끝난 세트도 TAT 측정 잡이다.
-    종료 기준 VM 을 정하지 않은 케이스는 잡 elapsed 평균이 가장 긴 세트의 50% 이상인 VM 만 본다(짧은 잡을 반복하는 동시 실행 잡의 VM 제외).
+    TAT 측정 VM 은 VM 역할로 정한다: MAIN · BM = TAT 측정 VM, SUB = 동시 실행 잡 VM. SUB 만 정한 케이스는 SUB 의 첫 세트가 TAT 측정 잡이다.
+    역할을 정하지 않았고 케이스 시작 때 잡을 시작한 VM 이 둘 이상이면 이름 순서로 마지막 VM = SUB, 그 앞의 VM = MAIN 으로 자동 지정한다(VM 이 하나면 그 VM 이 TAT 측정 VM).
+    동시 실행 잡(SUB)의 TAT = TAT 측정 잡 시작(10초 전 포함) ~ 가장 늦은 TAT 측정 잡 종료 사이에 시작한 세트의 세트 평균을 다시 평균한 값.
     TAT = 그 세트 잡들의 elapsed 평균.
     여러 VM 에서 돌렸으면(예: 같은 잡을 VM 두 대에서 실행) TAT 측정 잡이 VM 마다 하나씩 생기고 TAT 도 VM 마다 낸다.
   - 동시 실행 잡 = TAT 측정 잡과 잡 종류(Job_code)가 다른 잡. Job_code · hostname 마다 세트로 묶어 정리한다.
@@ -113,6 +115,11 @@ def _host_match(host, case):
     return any(fnmatch.fnmatchcase(h, p) for p in pats) or h in names or any(h.split('.')[0] == n.split('.')[0] for n in names)
 
 
+def _ref_match(name, refs):
+    from . import runwin
+    return runwin.ref_match(name, refs)
+
+
 def _sets(jobs):
     """{(Job_code, hostname): [[잡...], ...]} 세트 = 시작 시각이 세트 첫 잡과 10초 안인 잡 묶음."""
     by = {}
@@ -142,6 +149,8 @@ def classify(case, jobs):
     for k, sets in by.items():
         if allow and str(k[1]).lower().split('.')[0] not in allow:
             continue
+        if case.get('sub_refs') and _ref_match(k[1], case['sub_refs']):      # SUB 으로 정한 VM 의 잡은 TAT 측정 잡이 아니다
+            continue
         best = None
         for i, st in enumerate(sets):               # sets 는 시작 순서: 조건에 맞는 첫 세트를 쓴다 (세트 길이로 고르지 않는다)
             if abs((st[0]['start'] - cs).total_seconds()) > MATCH_S:
@@ -151,9 +160,18 @@ def classify(case, jobs):
         if best:
             picked[k] = best[1]
             means[k] = best[0]
-    if picked and not allow:                    # 종료 기준 VM 을 정하지 않은 케이스: 가장 긴 세트의 50% 이상인 세트만 (동시 실행 잡의 VM 제외, runwin.detect_end 와 같은 규칙)
-        top = max(means.values())
-        picked = {k: i for k, i in picked.items() if means[k] >= top * 0.5}
+    subs = [p for p in case.get('sub_refs') or []]
+    if picked and not allow and not subs and len({k[1] for k in picked}) > 1 and not case.get('_auto_done'):
+        # VM 역할을 정하지 않았는데 케이스 시작 때 잡을 시작한 VM 이 둘 이상: 이름 순서로 마지막 VM = SUB, 그 앞의 VM = MAIN 으로 자동 지정한다.
+        # 처음 값일 뿐이다: 사용자가 VM 역할 칸에서 바꾸면 그 값을 쓴다(사용자 지시 2026-12-01).
+        from . import runwin
+        pairs = runwin.auto_roles(sorted({k[1] for k in picked}, key=_natural_key))
+        auto = dict(case, _auto_done=True, roles=pairs, roles_auto=True,
+                    tat_vms=[n.split('.')[0] for n, r_ in pairs if r_ != 'SUB'], sub_refs=[n for n, r_ in pairs if r_ == 'SUB'])
+        res = classify(auto, jobs)
+        if res:
+            res['auto_roles'] = pairs
+        return res
     mains = []
     for k, i in picked.items():
         js = sorted(by[k][i], key=lambda j: j['info'])
@@ -175,8 +193,12 @@ def classify(case, jobs):
         hosts_per_code.setdefault(code, set()).add(host)
     conc = []
     main_codes = {k[0] for k in picked}
+    main_hosts = {k[1] for k in picked}
     for (code, host), sets in by.items():
-        if code in main_codes:                  # TAT 측정 잡과 같은 종류의 다른 실행(앞 · 뒤 케이스 등)은 동시 실행 잡이 아니다
+        if subs:                                 # VM 역할을 정한 케이스: SUB 으로 정한 VM 의 잡만 동시 실행 잡 (TAT 측정 VM 과 역할이 없는 VM 의 잡은 넣지 않는다)
+            if host in main_hosts or not _ref_match(host, subs):
+                continue
+        elif code in main_codes:                # TAT 측정 잡과 같은 종류의 다른 실행(앞 · 뒤 케이스 등)은 동시 실행 잡이 아니다
             continue
         sets = [st for i, st in enumerate(sets) if picked.get((code, host)) != i]
         if not sets:
@@ -211,11 +233,15 @@ def classify(case, jobs):
         span_sum = sum((b - a).total_seconds() for a, b in spans)
         els = [j['elapsed'] for st in sets for j in st]
         n_jobs = len(els)
+        # 동시 실행 잡의 TAT: TAT 측정 잡 시작(10초 전 포함)부터 가장 늦은 TAT 측정 잡 종료까지 사이에 시작한 세트만, 세트 평균을 다시 평균
+        inw = [r for r in rows if -SET_TOL_S <= r[0] <= win] if mains else []
+        use = inw or rows                       # 구간 안에 시작한 세트가 없으면(또는 TAT 측정 잡이 없으면) 연결된 세트 전부
         label = f'{code} · {host}' if len(hosts_per_code[code]) > 1 and host else code
         conc.append({'label': label, 'code': code, 'host': host,
                      'sets': len(sets), 'jobs': n_jobs, 'jobs_per_set': round(n_jobs / len(sets), 2),
                      'sets_in_window': sum(1 for r in rows if -SET_TOL_S <= r[0] <= win),
-                     'mean': round(statistics.mean(els), 2), 'min': round(min(els), 2), 'max': round(max(els), 2),
+                     'mean': round(statistics.mean(r[2] for r in use), 2), 'min': round(min(r[3] for r in use), 2), 'max': round(max(r[4] for r in use), 2),
+                     'tat_sets': len(inw), 'job_mean_all': round(statistics.mean(els), 2),
                      'first_start': _iso(min(s for s, _ in spans)), 'last_end': _iso(max(e for _, e in spans)),
                      'window_s': round(win, 1), 'busy_s': round(busy, 1), 'coverage_pct': round(busy / win * 100, 1),
                      'outside_s': round(union_all - busy, 1), 'overlap_s': round(span_sum - union_all, 1),
@@ -274,13 +300,17 @@ def assign(cases, jobs, log=print):
         r = classify(c, got[c['id']])
         if not r:
             continue
+        if r.get('auto_roles'):                 # 역할 자동 지정: 문서와 로그에 자동 지정임을 적는다
+            c['roles'], c['roles_auto'] = r['auto_roles'], True
+            log(f'[역할] {c["id"]}: VM 역할 자동 지정 (마지막 VM = SUB, 그 앞의 VM = MAIN): ' + ' · '.join(f'{n} {x}' for n, x in r['auto_roles'])
+                + ' · 바꾸려면 탭 1 의 VM 역할 칸에 적는다')
         c['jobs'], c['_job_rows'] = r, [dict(j['row'], __file=j['file']) for j in got[c['id']]]
         log(f'[잡] {c["id"]}: '
             + (' · '.join(f'TAT 측정 잡 {m["label"]} ({", ".join(m["hosts"])}) {len(m["jobs"])}개 평균 {m["tat"]:,.2f} s' for m in r['mains'])
                or 'TAT 측정 잡 없음')
             + ''.join(f' · 동시 실행 잡 {g["label"]} {g["sets"]}세트(기준 구간 중 시작 {g["sets_in_window"]}회)' for g in r['conc'])
-            + (f' · TAT 측정 잡 대상 VM: {", ".join(c["tat_vms"])} (종료 기준 VM 또는 케이스 시작 때 시작한 세트의 TAT 가 가장 긴 VM 의 50% 이상인 VM)' if c.get('tat_vms') else
-               ' · TAT 측정 잡 판정: 케이스 시작 ±2분에 시작한 세트 (종료 기준 VM 미지정: 가장 긴 세트의 50% 이상인 VM 만)'))
+            + (f' · TAT 측정 잡 대상 VM: {", ".join(c["tat_vms"])} (VM 역할이 MAIN · BM 인 VM. SUB 만 정한 케이스는 SUB)' if c.get('tat_vms') else
+               ' · TAT 측정 잡 판정: 케이스 시작 ±2분에 시작한 첫 세트 (VM 역할 미지정)'))
 
 
 def degradation(tat, base):

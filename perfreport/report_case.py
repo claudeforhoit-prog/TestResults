@@ -468,6 +468,7 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         ['케이스명', cid], ['테스트 그룹', case.get('group') or '없음'], ['설명', case.get('label') or '없음'], ['호스트', case.get('host') or ', '.join(sorted(df['host'].unique()))],
         ['잡 시작 시각', f'{case["start"]:%Y-%m-%d %H:%M:%S}'], ['잡 종료 시각', end_txt],
     ] + ([['VM 별 잡 종료 시각', ' · '.join(f'{vm} {t}' for vm, t in case['vm_ends'].items())]] if case.get('vm_ends') else []) + [
+    ] + ([['VM 역할', ' · '.join(f'{n} {r_}' for n, r_ in case['roles']) + (' (자동 지정: 마지막 VM = SUB, 그 앞의 VM = MAIN)' if case.get('roles_auto') else '')]] if case.get('roles') else []) + [
     ] + ([['TAT', f'{sum(tats) / len(tats):,.2f} s (TAT 로그의 잡 elapsed 평균' + (f', VM {len(tats)}대 평균)' if len(tats) > 1 else ')')]] if tats else []) + [
         # TAT 는 TAT 로그의 값으로만 적는다. 잡 종료 시각 − 잡 시작 시각(자동 감지 포함)으로 구한 시간은 문서에 적지 않는다
         ['수집 점검', case.get('collection_check', '').split('] ', 1)[-1].split('\n')[0] or '없음'],
@@ -682,11 +683,13 @@ def build_case(path, case, df, chart_dir, date, log=print, roles=None, include_u
         D._notes(doc, ['세트: 동일 잡 종류 · 동일 호스트에서 시작 시각 차이 10초 이내인 잡 묶음',
                        f'기준 구간: {ref} ({jobs["window"][0]} ~ {jobs["window"][1]})',
                        '기준 구간 중 시작한 세트: 기준 구간 시작 10초 전부터 기준 구간 종료까지 시작한 세트',
+                       '동시 실행 잡의 TAT: 기준 구간 중 시작한 세트마다 잡 elapsed 평균을 구하고, 그 세트 평균들을 다시 평균한 값',
                        f'잡 요약 · 가동 구간 · 세트별 · 잡별 표: {job_appx}'])
         for g in conc:
             D._sub(doc, g['label'], 2)
             D._notes(doc, [f'기준 구간 중 시작한 세트: {g["sets_in_window"]}회 (총 {g["sets"]}세트 · {g["jobs"]}잡)',
-                           f'잡 elapsed: 평균 {g["mean"]:,.2f} s (최소 {g["min"]:,.2f} · 최대 {g["max"]:,.2f})',
+                           (f'TAT: {g["mean"]:,.2f} s (기준 구간 중 시작한 세트 {g["tat_sets"]}회의 세트 평균을 평균, 잡 elapsed 최소 {g["min"]:,.2f} · 최대 {g["max"]:,.2f})'
+                            if g.get('tat_sets') else f'잡 elapsed: 세트 평균의 평균 {g["mean"]:,.2f} s (최소 {g["min"]:,.2f} · 최대 {g["max"]:,.2f}, 기준 구간 중 시작한 세트 없음)'),
                            f'기준 구간 대비 가동 구간: {g["coverage_pct"]:.1f}%'])
             state['n'] += 1
             gpath = os.path.join(chart_dir, f'jobs_{state["n"]:03d}.png')

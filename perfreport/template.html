@@ -505,14 +505,14 @@ function drawConc(cfg){
   document.getElementById('concbox').innerHTML = '';
   const it = concItems();
   if (!it.length || !st.opt.conc) return;
-  const div = jobBox('concbox', '그림. 동시 실행 잡 평균 elapsed (막대 위 = 기준 구간 중 시작한 세트 수)');
+  const div = jobBox('concbox', '그림. 동시 실행 잡 TAT (기준 구간 중 시작한 세트의 세트 평균을 평균한 값 · 막대 위 = 기준 구간 중 시작한 세트 수)');
   const multi = new Set(it.map(o => o.c.id)).size !== it.length;
   const x = it.map(o => multi ? `${o.c.id} · ${o.g.label}` : o.c.id), ys = it.map(o => o.g.mean);
   const data = [{type: 'bar', x, y: ys, marker: {color: D.jobColors.conc},
     text: it.map(o => `<b>${f2(o.g.mean)}</b><br>세트 ${o.g.sets_in_window}회`), textposition: 'outside', cliponaxis: false,
     textfont: {color: st.dark ? css('--text-primary') : D.jobColors.ink},
     customdata: it.map(o => [o.g.label, o.g.sets, o.g.sets_in_window, o.g.jobs, f2(o.g.min), f2(o.g.max), o.g.coverage_pct]),
-    hovertemplate: '%{x} · %{customdata[0]}<br>잡 elapsed 평균 %{y:,.2f} s (최소 %{customdata[4]} · 최대 %{customdata[5]})<br>'
+    hovertemplate: '%{x} · %{customdata[0]}<br>TAT(세트 평균의 평균) %{y:,.2f} s (최소 %{customdata[4]} · 최대 %{customdata[5]})<br>'
       + '기준 구간 중 시작한 세트 %{customdata[2]}회 · 총 %{customdata[1]}세트 %{customdata[3]}잡 · 가동 구간 %{customdata[6]}%<extra></extra>'}];
   Plotly.newPlot(div, data, jobLayout('Job elapsed (s)', Math.max(...ys) || 1, {showlegend: false, bargap: 0.5}), cfg);
 }

@@ -559,8 +559,8 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
             if not groups:
                 D._notes(doc, ['고른 케이스에 동시 실행 잡이 없음', who])
                 continue
-            picture(bar_chart(png, groups, 'Job elapsed (s)'), '그림. 케이스별 동시 실행 잡 평균 elapsed', ['막대: 잡 elapsed 평균 · 막대 위: 기준 구간 중 시작한 세트 수', who])
-            table('케이스별 동시 실행 잡', ['케이스', '잡 종류', '총 세트', '기준 구간 중 시작한 세트', '잡 elapsed 평균 (s)', '최소 (s)', '최대 (s)'], rows)
+            picture(bar_chart(png, groups, 'Job elapsed (s)'), '그림. 케이스별 동시 실행 잡 TAT', ['막대: 기준 구간 중 시작한 세트의 세트 평균을 평균한 값 · 막대 위: 기준 구간 중 시작한 세트 수', who])
+            table('케이스별 동시 실행 잡', ['케이스', '잡 종류', '총 세트', '기준 구간 중 시작한 세트', 'TAT (세트 평균의 평균, s)', '최소 (s)', '최대 (s)'], rows)
         else:
             unit = units.get(m) or ''
             ylabel = m if (not unit or f'({unit})' in m) else f'{m} ({unit})'
