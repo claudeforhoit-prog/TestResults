@@ -1197,6 +1197,7 @@ def build(root):
     # ── 탭 4: 비교 리포트 (만들 때만 쓴다. 생성 탭에서 '비교 리포트' 를 체크하지 않으면 이 탭의 값은 보지 않는다)
     cmp_title = tk.StringVar()
     cmp_dash = tk.StringVar()               # 비교 리포트 시계열에서 점선으로 그릴 VM (이름에 든 글자, 쉼표로 여러 개)
+    cmp_dash_sub = tk.BooleanVar(value=False)   # 비교 리포트 시계열에서 SUB(동시 실행 잡 VM)의 선을 점선으로
     cmp_base = tk.StringVar(value=NO_BASE)
     cmp_phase = tk.BooleanVar(value=False)
     cmp_pcase = tk.StringVar(value=NO_PCASE)
@@ -1242,7 +1243,8 @@ def build(root):
     crow3.pack(fill='x', pady=(0, 8))
     ttk.Label(crow3, text='시계열에서 점선으로 그릴 VM').pack(side='left')
     ttk.Entry(crow3, textvariable=cmp_dash, width=22).pack(side='left', padx=(6, 10))
-    ttk.Label(crow3, text='이름에 이 글자가 든 VM 의 선을 점선으로 그린다(쉼표로 여러 개, 예: vm02). 비우면 모두 실선. '
+    ttk.Checkbutton(crow3, text='SUB 는 점선', variable=cmp_dash_sub).pack(side='left', padx=(0, 10))
+    ttk.Label(crow3, text='이름에 이 글자가 든 VM 의 선을 점선으로 그린다(쉼표로 여러 개, 예: vm02). [SUB 는 점선] 을 체크하면 VM 역할이 SUB 인 VM 도 점선. '
                           '같은 색 계열의 케이스는 TAT 측정 VM(MAIN) 부터 케이스 순서대로 색을 이어서 받는다', style='Hint.TLabel').pack(side='left')
     ttk.Checkbutton(crow2, text='시계열 그래프 배경에 phase 구간 표시 · 기준 케이스', variable=cmp_phase).pack(side='left')
     cmp_pcase_cb = ttk.Combobox(crow2, textvariable=cmp_pcase, values=[NO_PCASE], state='readonly', width=24)
@@ -1313,7 +1315,7 @@ def build(root):
         allst = dict(settings_mod.load().get('compare_state', {}))
         allst[cmp_key()] = {'title': cmp_title.get(), 'baselines': list(state.get('cmp_bases') or []),
                             'baseline': (state.get('cmp_bases') or [''])[0], 'phase_bg': cmp_phase.get(),
-                            'phase_case': pcase_id(), 'dash_vms': cmp_dash.get().strip(), 'rows': state['cmp_rows']}
+                            'phase_case': pcase_id(), 'dash_vms': cmp_dash.get().strip(), 'dash_sub': bool(cmp_dash_sub.get()), 'rows': state['cmp_rows']}
         settings_mod.save({'compare_state': allst})
 
     def cmp_selected():
@@ -1370,6 +1372,7 @@ def build(root):
             cmp_base.set(names_text(state['cmp_bases']))
             cmp_phase.set(bool(old.get('phase_bg', False)))
             cmp_dash.set(str(old.get('dash_vms', '')))
+            cmp_dash_sub.set(bool(old.get('dash_sub', False)))
             cmp_pcase.set(str(old.get('phase_case', '')) or NO_PCASE)
             cmp_refresh_cases()
         finally:
@@ -1649,7 +1652,7 @@ def build(root):
                 'metrics': [summary_spec(it) for it in state['cmp_metrics'] if it.get('on', True)],
                 'baselines': bs, 'baseline': bs[0] if bs else None,
                 'baseline_missing': [n for n in state.get('cmp_bases') or [] if not base_by_name(n)],
-                'phase_bg': bool(cmp_phase.get() and pcase_id()), 'phase_case': pcase_id(), 'dash_vms': cmp_dash.get().strip(),
+                'phase_bg': bool(cmp_phase.get() and pcase_id()), 'phase_case': pcase_id(), 'dash_vms': cmp_dash.get().strip(), 'dash_sub': bool(cmp_dash_sub.get()),
                 'word': cmp_word.get(), 'html': cmp_html.get()}
 
     ctree.bind('<Button-1>', ctree_click)
@@ -1699,7 +1702,7 @@ def build(root):
     ttk.Button(rb2, text='아래로', width=7, command=lambda: cmp_metric_move(1)).pack(side='left', padx=(4, 0))
     ttk.Label(rb2, text='[지표 목록 읽기] 를 누르면 데이터의 지표 이름이 위 목록에 나온다',
               style='Hint.TLabel').pack(side='left', padx=10)
-    for var_ in (cmp_title, cmp_phase, cmp_pcase, cmp_dash):
+    for var_ in (cmp_title, cmp_phase, cmp_pcase, cmp_dash, cmp_dash_sub):
         var_.trace_add('write', lambda *_: cmp_save_state())
     for var_ in (cmp_word, cmp_html):
         var_.trace_add('write', lambda *_: cmp_save_preset())
@@ -1980,7 +1983,7 @@ def build(root):
             'load_cases': load_cases, 'set_gen': set_gen, 'apply_base': apply_base, 'apply_vms': apply_vms, 'apply_roles': apply_roles, 'role_var': role_var, 'apply_colors': apply_colors, 'vmf_var': vmf_var, 'cell_done': cell_done,
             'base_add': base_add, 'base_done': base_done, 'base_del': base_del, 'run_args': run_args, 'check': check,
             'refresh_cases': refresh_cases, 'count_var': count_var, 'apply_ref': apply_ref, 'ref_bulk': ref_bulk, 'ref_choices': ref_choices, 'pb_base': pb_base, 'pb_opt': pb_opt, 'pb_cmp': pb_cmp,
-            'cmp': {'pal': cmp_pal, 'pal_pick': cmp_pal_pick, 'title': cmp_title, 'base': cmp_base, 'phase': cmp_phase, 'pcase': cmp_pcase, 'dash': cmp_dash, 'word': cmp_word, 'html': cmp_html,
+            'cmp': {'pal': cmp_pal, 'pal_pick': cmp_pal_pick, 'title': cmp_title, 'base': cmp_base, 'phase': cmp_phase, 'pcase': cmp_pcase, 'dash': cmp_dash, 'dash_sub': cmp_dash_sub, 'word': cmp_word, 'html': cmp_html,
                     'toggle': cmp_toggle, 'case_done': cmp_case_done, 'case_move': cmp_case_move, 'auto_colors': cmp_auto_colors,
                     'metric_add': cmp_metric_add, 'metric_del': cmp_metric_del, 'metric_move': cmp_metric_move,
                     'metric_done': cmp_metric_done, 'spec': cmp_spec, 'sync': cmp_sync, 'summary_dialog': summary_dialog, 'deg_bases': cmp_deg_bases},

@@ -148,7 +148,8 @@ def unit_checks(tmp):
     num_ = [{k: g_.index(v) + 1 for k, v in c['vm_colors'].items()} for c in sel_]
     check('비교 리포트: 같은 색 계열의 케이스는 MAIN → SUB → 역할 없음 순서로 케이스 순서대로 색을 이어서 받음, 직접 고른 케이스는 고른 색',
           num_[0] == {'h-vm01': 1, 'h-vm02': 4, 'h-vm04': 6} and num_[1] == {'h-vm01': 2, 'h-vm03': 3, 'h-vm02': 5} and num_[2] == {'h-vm01': 7, 'h-vm02': 8}, str(num_))
-    check('비교 리포트: 시계열에서 점선으로 그릴 VM 지정', "spec.get('dash_vms')" in src_ and 'linestyle=(0, (5, 3)) if dash and dash[0]' in src_)
+    check('비교 리포트: 시계열에서 점선으로 그릴 VM 지정 (이름, SUB 역할)',
+          "spec.get('dash_vms')" in src_ and "spec.get('dash_sub')" in src_ and 'linestyle=(0, (5, 3)) if dash and dash[0]' in src_)
     check('HTML: 선 색은 그 케이스의 색 계열 8색에서 고름 (자유 색상표 없음)',
           'type="color"' not in tpl and all(k in tpl for k in ('function openSwatches', 'class="swbtn"', 'button.auto')))
     check('HTML: 잡 결과 그래프에 Degradation 막대그래프(기준선마다 1장 · 한 장에 나란히)',

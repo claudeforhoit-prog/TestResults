@@ -478,6 +478,11 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
             c['colors'] = auto[i % len(auto)]
     assign_vm_colors(sel, df)
     dash_toks = vm_tokens(spec.get('dash_vms'))            # 시계열에서 점선으로 그릴 VM(이름에 든 글자)
+    dash_sub = bool(spec.get('dash_sub'))                  # 동시 실행 잡 VM(역할 SUB)의 선을 점선으로
+
+    def is_dash(c, e):
+        from . import runwin
+        return (bool(dash_toks) and vm_match(e, dash_toks)) or (dash_sub and runwin.role_of(e, c['case'].get('roles') or []) == 'SUB')
     bl = base_list(spec.get('baselines') if spec.get('baselines') is not None else spec.get('baseline'))     # 리포트 기준선: 여러 개 가능
     for b in bl:
         b['name'] = b.get('name') or '기준선'
@@ -520,7 +525,8 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
     D._notes(doc, ['TAT: TAT 측정 잡의 잡 elapsed 평균 (TAT 측정 VM 이 여러 대면 VM 별 TAT 의 평균, TAT 로그가 없는 케이스는 빈 칸)',
                    '그래프 가로축의 케이스 순서와 색: 위 표의 순서, 케이스마다 색 계열 1개(같은 케이스의 VM 은 계열 안의 색으로 구분)',
                    '같은 색 계열의 케이스: 계열의 색을 TAT 측정 VM 부터 케이스 순서대로 이어서 배정' if len({tuple(c['colors']) for c in sel}) < len(sel) else '',
-                   (f'시계열 그래프의 점선: 이름에 {", ".join(dash_toks)} 가 든 VM' if dash_toks else ''),
+                   ('시계열 그래프의 점선: ' + ' · '.join(([f'이름에 {", ".join(dash_toks)} 가 든 VM'] if dash_toks else [])
+                                                    + (['동시 실행 잡 VM(SUB)'] if dash_sub else [])) if dash_toks or dash_sub else ''),
                    '통계 기준: 잡 실행 구간(시작~종료 시각)의 수집값',
                    ] + ([f'기준선: {b["name"]} ({b.get("kind") or "구분 없음"}) TAT {b["value"]:,.2f} s'
                          + (f', 조건 {b["cond"]}' if b.get('cond') else '') + (f' ({b["src"]})' if b.get('src') else '') for b in bl]
@@ -638,7 +644,7 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
                         s = d[d['entity'] == e].sort_values('sec')
                         if len(s):
                             series.append((f'{c["name"]} · {e}', vm_color(c, e, allv.index(e)), list(s['sec']), list(s['value']),
-                                           bool(dash_toks) and vm_match(e, dash_toks)))
+                                           is_dash(c, e)))
                     for e in ents:
                         x = st[(st['case'] == c['id']) & (st['entity'] == e) & (st['metric'] == m)] if 'case' in st else st.iloc[0:0]
                         if len(x):
