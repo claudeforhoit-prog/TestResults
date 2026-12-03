@@ -132,6 +132,47 @@ def validate(spec, known_cases=None):
     return out
 
 
+def _short(name):
+    return str(name).strip().lower().split('.')[0]
+
+
+def assign_vm_colors(sel, df):
+    """비교 리포트의 VM 색 자동 배정 (사용자 지시 2026-12-03). 케이스마다 c['vm_colors'] = {VM 짧은 이름: 색} 을 넣는다.
+    - 같은 색 계열을 쓰는 케이스끼리 색이 겹치지 않게, 계열의 색을 이어서 준다.
+    - 역할별로 묶는다: TAT 측정 VM(MAIN, BM)이 먼저, 동시 실행 잡 VM(SUB)이 다음, 역할이 없는 VM 이 마지막.
+      같은 역할 안에서는 케이스 순서, 그다음 VM 이름 순서. 예(케이스 2개, 각각 MAIN vm01 · SUB vm02):
+      첫 케이스 vm01 = 1번 색, 둘째 케이스 vm01 = 2번, 첫 케이스 vm02 = 3번, 둘째 케이스 vm02 = 4번.
+    - 색 지정 창에서 VM 색을 직접 고른 케이스(c['picked'])는 고른 색을 VM 이름 순서대로 그대로 쓴다."""
+    from . import runwin
+    groups = {}
+    for c in sel:
+        ents = set(df.loc[df['case'] == c['id'], 'entity'].astype(str)) if len(df) else set()
+        jobs = c['case'].get('jobs') or {}
+        ents |= {h for m in jobs.get('mains') or [] for h in m.get('hosts') or []} | {g.get('host') for g in jobs.get('conc') or [] if g.get('host')}
+        vms = sorted(ents, key=RC._natural)
+        c['vm_colors'] = {}
+        if c.get('picked'):
+            for i, e in enumerate(vms):
+                c['vm_colors'][_short(e)] = c['colors'][i % len(c['colors'])]
+            continue
+        roles = c['case'].get('roles') or []
+        rank = lambda e, roles=roles: {'MAIN': 0, 'BM': 0, 'SUB': 1}.get(runwin.role_of(e, roles), 2)      # roles 를 케이스마다 고정한다
+        groups.setdefault(tuple(c['colors']), []).append((c, vms, rank))
+    for cols, members in groups.items():
+        k = 0
+        for r in (0, 1, 2):
+            for c, vms, rank in members:
+                for e in vms:
+                    if rank(e) == r:
+                        c['vm_colors'][_short(e)] = cols[k % len(cols)]
+                        k += 1
+
+
+def vm_color(c, entity, index=0):
+    """케이스 c 의 VM 색. 배정된 색이 없으면(이름을 모르는 막대 등) 계열의 index 번째 색."""
+    return (c.get('vm_colors') or {}).get(_short(entity)) or c['colors'][index % len(c['colors'])]
+
+
 def case_tat(case):
     """케이스의 TAT 글: TAT 측정 잡의 잡 elapsed 평균. TAT 측정 VM 이 여러 대면 VM 별 TAT 의 평균(기준선 대표 케이스 TAT 와 같은 방식). 없으면 빈 글."""
     ts = [float(m['tat']) for m in ((case.get('jobs') or {}).get('mains') or [])]
@@ -285,12 +326,12 @@ def deg_chart(path, bars, title='', legend=None):
 
 
 def line_chart(path, series, ylabel, bands=None):
-    """series: [(선 이름, 색, sec 값들, value 값들)]. bands: (구간들, load 끝, 전체) 면 배경에 phase 구간."""
+    """series: [(선 이름, 색, sec 값들, value 값들[, 점선 여부])]. bands: (구간들, load 끝, 전체) 면 배경에 phase 구간."""
     fig, ax = plt.subplots(figsize=(14, 7.5), dpi=RC.CHART_DPI)
     if bands:
         RC._bands(ax, *bands)
-    for name, color, xs, ys in series:
-        ax.plot(xs, ys, color=color, linewidth=2.0, label=name)
+    for name, color, xs, ys, *dash in series:
+        ax.plot(xs, ys, color=color, linewidth=2.0, label=name, linestyle=(0, (5, 3)) if dash and dash[0] else '-')
     ax.grid(True, color=P.GRID, linewidth=0.8)
     _axes(ax, ylabel)
     ax.xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:,.0f}'))
@@ -428,11 +469,15 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
         # 색 계열 이름(또는 1부터 센 번호). '초록 계열: 3, 4' 처럼 색 번호를 적으면 그 색이 VM 1, VM 2 의 색(같은 계열을 쓰는 케이스끼리 다른 색을 주는 용도)
         if c.get('palette'):
             try:
-                c['colors'] = P.case_colors(*P.parse_case_colors(c['palette']))
+                pi_, picks_ = P.parse_case_colors(c['palette'])
+                c['picked'] = bool(picks_)             # VM 색을 직접 고른 케이스: 자동 배정에서 뺀다
+                c['colors'] = P.case_colors(pi_, picks_)
             except ValueError as e:
                 raise SystemExit(f'비교 리포트 케이스 {c["id"]} 의 색 지정을 읽지 못함 ({e})')
         else:
             c['colors'] = auto[i % len(auto)]
+    assign_vm_colors(sel, df)
+    dash_toks = vm_tokens(spec.get('dash_vms'))            # 시계열에서 점선으로 그릴 VM(이름에 든 글자)
     bl = base_list(spec.get('baselines') if spec.get('baselines') is not None else spec.get('baseline'))     # 리포트 기준선: 여러 개 가능
     for b in bl:
         b['name'] = b.get('name') or '기준선'
@@ -474,6 +519,8 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
             f'{meta[c["id"]]["end"]:%Y-%m-%d %H:%M:%S}', case_tat(c['case'])] for c in sel])
     D._notes(doc, ['TAT: TAT 측정 잡의 잡 elapsed 평균 (TAT 측정 VM 이 여러 대면 VM 별 TAT 의 평균, TAT 로그가 없는 케이스는 빈 칸)',
                    '그래프 가로축의 케이스 순서와 색: 위 표의 순서, 케이스마다 색 계열 1개(같은 케이스의 VM 은 계열 안의 색으로 구분)',
+                   '같은 색 계열의 케이스: 계열의 색을 TAT 측정 VM 부터 케이스 순서대로 이어서 배정' if len({tuple(c['colors']) for c in sel}) < len(sel) else '',
+                   (f'시계열 그래프의 점선: 이름에 {", ".join(dash_toks)} 가 든 VM' if dash_toks else ''),
                    '통계 기준: 잡 실행 구간(시작~종료 시각)의 수집값',
                    ] + ([f'기준선: {b["name"]} ({b.get("kind") or "구분 없음"}) TAT {b["value"]:,.2f} s'
                          + (f', 조건 {b["cond"]}' if b.get('cond') else '') + (f' ({b["src"]})' if b.get('src') else '') for b in bl]
@@ -499,7 +546,7 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
                 bars = []
                 for i, x in enumerate(mains):
                     host = ', '.join(x['hosts']) or x['label']
-                    color = c['colors'][i % len(c['colors'])]
+                    color = vm_color(c, (x['hosts'] or [host])[0], i)
                     bars.append((host, x['tat'], color, '', None))
                     rows.append([c['name'], c['case'].get('label') or '', host, f'{x["tat"]:,.2f}'])
                     flat.append((c['name'] + (f'\n{_short_names([", ".join(y["hosts"]) or y["label"] for y in mains])[i]}' if len(mains) > 1 else ''),
@@ -558,7 +605,7 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
             groups, rows = [], []
             for c in sel:
                 conc = [g for g in ((c['case'].get('jobs') or {}).get('conc') or []) if not toks or vm_match(g.get('host') or '', toks)]
-                bars = [(g['label'], g['mean'], c['colors'][i % len(c['colors'])], f'세트 {g["sets_in_window"]}회', None) for i, g in enumerate(conc)]
+                bars = [(g['label'], g['mean'], vm_color(c, g.get('host') or '', i), f'세트 {g["sets_in_window"]}회', None) for i, g in enumerate(conc)]
                 rows += [[c['name'], g['label'], g['sets'], g['sets_in_window'], f'{g["mean"]:,.2f}', f'{g["min"]:,.2f}', f'{g["max"]:,.2f}'] for g in conc]
                 if bars:
                     groups.append((c['name'], bars))
@@ -590,7 +637,8 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
                     for e in ents:
                         s = d[d['entity'] == e].sort_values('sec')
                         if len(s):
-                            series.append((f'{c["name"]} · {e}', c['colors'][allv.index(e) % len(c['colors'])], list(s['sec']), list(s['value'])))
+                            series.append((f'{c["name"]} · {e}', vm_color(c, e, allv.index(e)), list(s['sec']), list(s['value']),
+                                           bool(dash_toks) and vm_match(e, dash_toks)))
                     for e in ents:
                         x = st[(st['case'] == c['id']) & (st['entity'] == e) & (st['metric'] == m)] if 'case' in st else st.iloc[0:0]
                         if len(x):
@@ -618,7 +666,7 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
                         x = st[(st['case'] == c['id']) & (st['entity'] == e) & (st['metric'] == m)] if 'case' in st else st.iloc[0:0]
                         if not len(x):
                             continue
-                        bars.append((e, float(x[col].iloc[0]), c['colors'][allv.index(e) % len(c['colors'])], '', float(x['max'].iloc[0]) if pair else None))
+                        bars.append((e, float(x[col].iloc[0]), vm_color(c, e, allv.index(e)), '', float(x['max'].iloc[0]) if pair else None))
                         rows.append([c['name'], e, analyze.fmt(x['mean'].iloc[0]), analyze.fmt(x['max'].iloc[0]), unit])
                     if bars:
                         groups.append((c['name'], bars))

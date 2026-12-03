@@ -135,9 +135,20 @@ def unit_checks(tmp):
     from perfreport import compare as _C
     src_ = open(os.path.join(APP_DIR, 'perfreport', 'compare.py'), encoding='utf-8').read()
     check('비교 리포트: 케이스의 색 지정 글(색 계열: 색 번호)을 VM 색으로 씀',
-          'P.case_colors(*P.parse_case_colors(c[\'palette\']))' in src_
+          'P.case_colors(pi_, picks_)' in src_
           and _P.case_colors(*_P.parse_case_colors('초록 계열: 3, 4'))[:2] == [_P.PALETTES[3][1][2], _P.PALETTES[3][1][3]]
           and _P.case_colors(*_P.parse_case_colors('초록 계열')) == _P.PALETTES[3][1])
+    g_ = _P.PALETTES[3][1]
+    dfc_ = pd.DataFrame([{'case': c, 'entity': e} for c, es in (('A', ['h-vm01', 'h-vm02', 'h-vm04']), ('B', ['h-vm01', 'h-vm02', 'h-vm03'])) for e in es])
+    sel_ = [{'id': 'A', 'colors': g_, 'case': {'roles': [('vm01', 'MAIN'), ('vm02', 'SUB')]}},
+            {'id': 'B', 'colors': g_, 'case': {'roles': [('vm01', 'MAIN'), ('vm03', 'MAIN'), ('vm02', 'SUB')]}},
+            {'id': 'C', 'colors': _P.case_colors(3, [6, 7]), 'picked': True, 'case': {}}]
+    dfc_ = pd.concat([dfc_, pd.DataFrame([{'case': 'C', 'entity': 'h-vm01'}, {'case': 'C', 'entity': 'h-vm02'}])], ignore_index=True)
+    _C.assign_vm_colors(sel_, dfc_)
+    num_ = [{k: g_.index(v) + 1 for k, v in c['vm_colors'].items()} for c in sel_]
+    check('비교 리포트: 같은 색 계열의 케이스는 MAIN → SUB → 역할 없음 순서로 케이스 순서대로 색을 이어서 받음, 직접 고른 케이스는 고른 색',
+          num_[0] == {'h-vm01': 1, 'h-vm02': 4, 'h-vm04': 6} and num_[1] == {'h-vm01': 2, 'h-vm03': 3, 'h-vm02': 5} and num_[2] == {'h-vm01': 7, 'h-vm02': 8}, str(num_))
+    check('비교 리포트: 시계열에서 점선으로 그릴 VM 지정', "spec.get('dash_vms')" in src_ and 'linestyle=(0, (5, 3)) if dash and dash[0]' in src_)
     check('HTML: 선 색은 그 케이스의 색 계열 8색에서 고름 (자유 색상표 없음)',
           'type="color"' not in tpl and all(k in tpl for k in ('function openSwatches', 'class="swbtn"', 'button.auto')))
     check('HTML: 잡 결과 그래프에 Degradation 막대그래프(기준선마다 1장 · 한 장에 나란히)',
