@@ -132,6 +132,12 @@ def unit_checks(tmp):
     check('문서 색 지정: 고른 색이 VM 1, VM 2 순서로 먼저, 남은 VM 은 그 계열의 쓰지 않은 색',
           cc_[:3] == [_P.PALETTES[0][1][1], _P.PALETTES[0][1][2], _P.PALETTES[0][1][0]] and len(set(cc_)) == 8
           and _P.case_colors_text(pi_, pk_) == '파랑 계열: 2, 3' and _P.parse_case_colors('') == (None, []) and bad_, str(cc_[:3]))
+    from perfreport import compare as _C
+    src_ = open(os.path.join(APP_DIR, 'perfreport', 'compare.py'), encoding='utf-8').read()
+    check('비교 리포트: 케이스의 색 지정 글(색 계열: 색 번호)을 VM 색으로 씀',
+          'P.case_colors(*P.parse_case_colors(c[\'palette\']))' in src_
+          and _P.case_colors(*_P.parse_case_colors('초록 계열: 3, 4'))[:2] == [_P.PALETTES[3][1][2], _P.PALETTES[3][1][3]]
+          and _P.case_colors(*_P.parse_case_colors('초록 계열')) == _P.PALETTES[3][1])
     check('HTML: 선 색은 그 케이스의 색 계열 8색에서 고름 (자유 색상표 없음)',
           'type="color"' not in tpl and all(k in tpl for k in ('function openSwatches', 'class="swbtn"', 'button.auto')))
     check('HTML: 잡 결과 그래프에 Degradation 막대그래프(기준선마다 1장 · 한 장에 나란히)',

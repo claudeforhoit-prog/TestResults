@@ -253,7 +253,7 @@ BASE_SEP = ' + '
 NO_COLORS = '(탭 3 기본)'
 
 
-def pick_colors(root, current, title, on_ok):
+def pick_colors(root, current, title, on_ok, allow_default=True):
     """케이스 문서의 VM 색 지정 창: 색 계열을 고르고, 견본을 누른 순서대로 VM 1, VM 2, … 의 색이 된다(VM 순서 = 이름 순서).
     다시 누르면 지정이 풀린다. 아무것도 누르지 않으면 그 계열의 1번 색부터. 확인을 누르면 on_ok(색 지정 글)."""
     C = COLORS
@@ -261,7 +261,7 @@ def pick_colors(root, current, title, on_ok):
         pi, picks = P.parse_case_colors(current)
     except ValueError:
         pi, picks = None, []
-    names = [NO_COLORS] + [n for n, _ in P.PALETTES]
+    names = ([NO_COLORS] if allow_default else []) + [n for n, _ in P.PALETTES]      # allow_default 가 False 면 색 계열을 반드시 고른다(비교 리포트)
     win = tk.Toplevel(root)
     win.title(title)
     win.transient(root)
@@ -1208,6 +1208,10 @@ def build(root):
     CHART_NAMES = {v_: k for k, v_ in CMP.CHARTS.items()}
     PAL_NAMES = [n for n, _ in P.PALETTES]
 
+    def pal_family(text):
+        """색 지정 글('초록 계열: 3, 4')의 색 계열 이름."""
+        return str(text or '').split(':')[0].strip()
+
     def cmp_save_preset():
         pb_cmp['save']()
 
@@ -1257,14 +1261,15 @@ def build(root):
     ttk.Label(lb, text='비교할 테스트 케이스', style='Head.TLabel').pack(side='left', padx=(0, 10))
     ctree = ttk.Treeview(cl, columns=('sel', 'ord', 'id', 'name', 'pal'), show='headings', selectmode='browse', height=8)
     for key, text, w_, anchor in (('sel', '선택', 46, 'center'), ('ord', '순서', 46, 'center'), ('id', '케이스명', 170, 'w'),
-                                  ('name', '표시 이름', 150, 'w'), ('pal', '색 계열', 130, 'w')):
+                                  ('name', '표시 이름', 150, 'w'), ('pal', '색 계열 (두 번 눌러 VM 색 지정)', 190, 'w')):
         ctree.heading(key, text=text, anchor='w' if anchor == 'w' else 'center')
         ctree.column(key, width=w_, anchor=anchor, stretch=key in ('id', 'name'))
     ctree.tag_configure('on', background=C['case'])
     ctree.tag_configure('off', foreground=C['off'])
     ctree.pack(fill='both', expand=True)
     ttk.Label(cl, text='선택 칸을 누르면 체크가 바뀐다. 순서 = 막대그래프 가로축 순서(위로 · 아래로). 표시 이름은 두 번 눌러 고친다.\n'
-                       '색: 표에서 케이스를 고르고 위의 색 계열 목록에서 바꾼다. VM 은 그 계열의 색을 왼쪽부터 순서대로 받는다.',
+                       '색: 표에서 케이스를 고르고 위의 색 계열 목록에서 바꾼다. VM 은 그 계열의 색을 왼쪽부터 순서대로 받는다. '
+                       '색 계열 칸을 두 번 누르면 VM 1, VM 2 가 쓸 색을 고른다(같은 계열을 쓰는 케이스끼리 다른 색을 줄 때).',
               style='Hint.TLabel', justify='left').pack(anchor='w', pady=(4, 2))
     cmp_cv = tk.Canvas(cl, height=120, bg=C['card'], highlightthickness=0)       # 선택한 케이스의 실제 색
     cmp_cv.pack(fill='x')
@@ -1312,7 +1317,7 @@ def build(root):
         for k, r in enumerate(cmp_selected()[:5]):
             y = 4 + k * 23
             cmp_cv.create_text(4, y + 9, text=(r['name'] or r['id'])[:26], anchor='w', font=(FONT, 9), fill=C['ink'])
-            for i, col in enumerate(P.palette_colors(P.palette_index(r['palette']))[:8]):
+            for i, col in enumerate(P.case_colors(*P.parse_case_colors(r['palette']))[:8]):      # VM 1, VM 2, … 가 받는 순서대로 보인다
                 cmp_cv.create_rectangle(200 + i * 28, y, 200 + i * 28 + 23, y + 17, fill=col, outline=C['mut'])
         if len(cmp_selected()) > 5:
             cmp_cv.create_text(440, 100, text=f'외 {len(cmp_selected()) - 5}건', anchor='w', font=(FONT, 9), fill=C['mut'])
@@ -1349,7 +1354,7 @@ def build(root):
             for i, r in enumerate(rows):
                 r['sel'] = bool(r.get('sel'))
                 r['name'] = str(r.get('name') or '')
-                if r.get('palette') not in PAL_NAMES:
+                if pal_family(r.get('palette')) not in PAL_NAMES:
                     r['palette'] = auto[i % len(auto)]
             state['cmp_rows'] = rows
             cmp_title.set(str(old.get('title', '')))
@@ -1373,8 +1378,12 @@ def build(root):
         r = next(x for x in state['cmp_rows'] if x['id'] == iid)
         if key == 'name':
             r['name'] = val.strip()
-        elif key == 'pal' and val in PAL_NAMES:
-            r['palette'] = val
+        elif key == 'pal' and pal_family(val) in PAL_NAMES:       # '초록 계열' 또는 '초록 계열: 3, 4'(VM 1, VM 2 의 색 번호)
+            try:
+                r['palette'] = P.case_colors_text(*P.parse_case_colors(val))
+            except ValueError as e:
+                messagebox.showwarning('색 지정', f'{e}\n예: 초록 계열: 3, 4')
+                return
         cmp_save_state()
         cmp_refresh_cases(iid)
 
@@ -1410,8 +1419,10 @@ def build(root):
             key = ctree['columns'][int(col[1:]) - 1]
             if key == 'name':
                 state['edit'] = edit_cell(ctree, iid, col, None, cmp_case_done)
-            elif key == 'pal':
-                state['edit'] = edit_cell(ctree, iid, col, PAL_NAMES, cmp_case_done)
+            elif key == 'pal':                  # 색 지정 창: 색 계열과, 그 계열에서 VM 1, VM 2, … 가 쓸 색
+                r_ = next(x for x in state['cmp_rows'] if x['id'] == iid)
+                state['pick'] = pick_colors(root, r_.get('palette', ''), f'{ref_text(iid)}: 비교 리포트의 VM 색 지정',
+                                            lambda txt: cmp_case_done(iid, col, txt), allow_default=False)
 
     def cmp_refresh_metrics(select=None):
         mtree.delete(*mtree.get_children())
@@ -1656,14 +1667,16 @@ def build(root):
         sel = ctree.selection()
         cmp_pal_draw()
         if sel and cmp_pal.get() in PAL_NAMES:
-            cmp_case_done(sel[0], '#5', cmp_pal.get())
+            r_ = next((x for x in state['cmp_rows'] if x['id'] == sel[0]), None)
+            if r_ is None or pal_family(r_.get('palette')) != cmp_pal.get():        # 계열을 바꿀 때만 넣는다(같은 계열이면 VM 색 지정을 지우지 않는다)
+                cmp_case_done(sel[0], '#5', cmp_pal.get())
 
     def cmp_row_selected(_e=None):
         sel = ctree.selection()
         if sel:
             r = next((x for x in state['cmp_rows'] if x['id'] == sel[0]), None)
-            if r and cmp_pal.get() != r['palette']:
-                cmp_pal.set(r['palette'])
+            if r and cmp_pal.get() != pal_family(r['palette']):
+                cmp_pal.set(pal_family(r['palette']))
             cmp_pal_draw()
 
     cmp_pal_cb.bind('<<ComboboxSelected>>', cmp_pal_pick)

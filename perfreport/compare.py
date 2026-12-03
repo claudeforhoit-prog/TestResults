@@ -425,7 +425,14 @@ def build(spec, cases, meta, df, outdir, date, log=print, width_cm=None, extra_s
     auto = [cols for k, (_, cols) in enumerate(P.PALETTES) if k not in P.NO_AUTO]      # 색 계열을 정하지 않은 케이스: 자동 배정용 계열을 순서대로
     for i, c in enumerate(sel):
         c['name'] = (c.get('name') or '').strip() or c['case'].get('display') or c['id']
-        c['colors'] = P.palette_colors(P.palette_index(c['palette'])) if c.get('palette') else auto[i % len(auto)]   # 색 계열 이름 또는 1부터 센 번호
+        # 색 계열 이름(또는 1부터 센 번호). '초록 계열: 3, 4' 처럼 색 번호를 적으면 그 색이 VM 1, VM 2 의 색(같은 계열을 쓰는 케이스끼리 다른 색을 주는 용도)
+        if c.get('palette'):
+            try:
+                c['colors'] = P.case_colors(*P.parse_case_colors(c['palette']))
+            except ValueError as e:
+                raise SystemExit(f'비교 리포트 케이스 {c["id"]} 의 색 지정을 읽지 못함 ({e})')
+        else:
+            c['colors'] = auto[i % len(auto)]
     bl = base_list(spec.get('baselines') if spec.get('baselines') is not None else spec.get('baseline'))     # 리포트 기준선: 여러 개 가능
     for b in bl:
         b['name'] = b.get('name') or '기준선'
