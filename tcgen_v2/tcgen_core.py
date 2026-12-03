@@ -40,7 +40,7 @@ import shutil
 import sys
 import time
 
-VERSION = "2.19"
+VERSION = "2.20"
 KST_TO_UTC = dt.timedelta(hours=9)
 CHUNK = 100            # 붙여넣는 글 한 줄에 담는 명령 조각 길이(문자 수)
 NONE_JOB = "(없음)"
@@ -3017,7 +3017,7 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
 
 # 구성 스냅샷(config snapshot) csv 의 머리글과 구분 이름. tcrun 은 ASCII 글자만 쓰므로 한글이 든 글은 plan 의 CFGL 줄로 넘긴다.
 # 열과 구분 이름은 config_snapshot 의 VM 표와 같게 둔다(구분, 항목, VM 이름 열).
-SNAPSHOT_LABELS = [("h1", "구분"), ("h2", "항목"), ("time", "수집 시각"), ("basic", "VM 기본 정보"), ("adv", "vm advanced config"),
+SNAPSHOT_LABELS = [("h1", "구분"), ("h2", "항목"), ("time", "수집 시각"), ("host", "서버 기본 정보"), ("basic", "VM 기본 정보"), ("adv", "vm advanced config"),
                    ("cat", "CAT"), ("guest", "Guest OS"), ("aff", "CPU affinity"), ("ref_esx", "기준 시각 (ESX 호스트 조회)"),
                    ("ref_guest", "기준 시각 (게스트 조회)"), ("none", "(없음)")]
 

@@ -2641,7 +2641,10 @@ class SlowRegistrationTests(TcrunBase):
         self.assertTrue(raw.startswith("\ufeff") and "\r\n" in raw, "엑셀에서 열리는 UTF-8(BOM), CR+LF")
         self.assertEqual(rows[0], ["구분", "항목", "esx01ev01", "esx01ev02"])
         self.assertEqual(rows[1][:2], ["수집 시각", ""])
-        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "VM 기본 정보", "vm advanced config", "CAT", "Guest OS",
+        # v2.20 (사용자 요청 2026-12-03 "명령생성기에도 포함"): ESX 호스트의 CPU 모델, 코어 수, Clock Speed
+        self.assertEqual((t[("서버 기본 정보", "CPU Model")], t[("서버 기본 정보", "CPU Cores (total)")],
+                          t[("서버 기본 정보", "CPU Clock Speed (MHz)")]), (["Intel(R) Xeon(R) 6748P"] * 2, ["32"] * 2, ["2700"] * 2))
+        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "서버 기본 정보", "VM 기본 정보", "vm advanced config", "CAT", "Guest OS",
                                                        "CPU affinity"], "v2.17: CAT 상태는 vm advanced config 다음 구분")
         self.assertEqual((t[("CAT", "L3 ways")], t[("CAT", "profile")]), (["15", "15"], ["none"] * 2),
                          "CAT 를 쓰지 않는 실행도 CAT 상태를 읽어 남긴다(사용자 요청 2026-11-23)")
@@ -2839,7 +2842,10 @@ class SlowRegistrationTests(TcrunBase):
                                 "==== case n1 done. job start 2026-11-20 10:08:00"])
         raw, rows, t = self.snap("001", "n1", chain="noesx")
         self.assertEqual(rows[0], ["구분", "항목", "vm-a", "vm-b"])
-        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "Guest OS"], "ESX 호스트가 없으면 VM 설정 구간이 없음")
+        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "서버 기본 정보", "Guest OS"], "ESX 호스트가 없으면 VM 설정 구간이 없음")
+        self.assertEqual((t[("서버 기본 정보", "CPU Model")], t[("서버 기본 정보", "CPU Cores (total)")],
+                          t[("서버 기본 정보", "CPU Clock Speed (MHz)")]), (["Intel(R) Xeon(R) 6748P", "(없음)"], ["8", "(없음)"],
+                                                                         ["2700", "(없음)"]), "BM 서버는 서버 안에서 읽은 CPU")
         self.assertEqual(t[("Guest OS", "THP enabled")], ["madvise", "(없음)"])
         self.assertEqual(self.results("noesx")[0]["status"], "registered")
         for name in ("vm-a", "vm-b"):

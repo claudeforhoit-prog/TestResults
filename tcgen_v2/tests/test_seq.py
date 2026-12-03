@@ -608,7 +608,7 @@ class PlanTests(unittest.TestCase):
         t2 = int(time.mktime(dt.datetime(2026, 11, 16, 18, 0).timetuple()))
         tx = int(time.mktime(dt.datetime(2026, 11, 17, 4, 0).timetuple()))      # 잡 시작 16:00 + 최대 대기 12:00
         want = """TCGEN-PLAN 2
-VER 2.19
+VER 2.20
 RUNID 20261116-143000
 LOGDIR /data/log
 GEN 2026-11-16 14:30:00
@@ -626,6 +626,7 @@ RPTH 테스트 그룹,케이스명,설명,호스트 이름,잡 시작 시각,잡
 CFGL h1 구분
 CFGL h2 항목
 CFGL time 수집 시각
+CFGL host 서버 기본 정보
 CFGL basic VM 기본 정보
 CFGL adv vm advanced config
 CFGL cat CAT
@@ -871,7 +872,7 @@ class SettingsAndDataTests(unittest.TestCase):
         return snap
 
     def test_names_differ_from_v1(self):
-        self.assertEqual(core.VERSION, "2.19")
+        self.assertEqual(core.VERSION, "2.20")
         for k in self.keys:
             os.environ.pop(k, None)
         self.assertEqual(os.path.basename(core.default_data_dir()), "tcgen2_data")

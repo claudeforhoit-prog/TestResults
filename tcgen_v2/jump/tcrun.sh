@@ -1,5 +1,5 @@
 #!/bin/sh
-# tcrun 2.19 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
+# tcrun 2.20 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
 # (setting of tcgen, ~/.tcgen when empty). tcrun uses the folder it is in as its work folder (D below).
 #
 #   sh <work folder>/tcrun check <plan>       read-only checks: ESX key login, tools, VMs, settings and power, VM login, clocks
@@ -40,7 +40,7 @@
 # first lines, or until "tcrun stop".
 # Record of the registration: <log folder>/tcrun-<run id>-jobs.csv (case, esx, vm, job_start, crontab).
 
-TCRUN_VERSION=2.19
+TCRUN_VERSION=2.20
 case "$0" in        # the work folder is the folder of this file
   */tcrun) D=$(cd "${0%/tcrun}" 2>/dev/null && pwd) ;;
   tcrun) D=$(pwd) ;;
@@ -965,6 +965,15 @@ echo "TCGEN-G hugepages 1GB nr_hugepages|`rd $R/sys/kernel/mm/hugepages/hugepage
 echo "TCGEN-G default_hugepagesz (cmdline)|`sed -n 's/.*default_hugepagesz=\([^ ]*\).*/\1/p' $R/proc/cmdline 2>/dev/null | head -n 1`"
 echo "TCGEN-G kernel|`uname -r 2>/dev/null`"
 echo "TCGEN-G Collected At|`date '+%Y-%m-%d %H:%M:%S %Z'`"
+# the CPU of the server (used only for a BM server, a case without ESX host; user request 2026-12-03)
+M=`sed -n 's/^model name[^:]*: *//p' $R/proc/cpuinfo 2>/dev/null | head -n 1 | tr -s ' '`
+S=`grep '^physical id' $R/proc/cpuinfo 2>/dev/null | sort -u | wc -l | tr -d ' '`
+C=`awk -F: '/^physical id/ { p = $2 } /^core id/ { print p "/" $2 }' $R/proc/cpuinfo 2>/dev/null | sort -u | wc -l | tr -d ' '`
+F=`rd $R/sys/devices/system/cpu/cpu0/cpufreq/base_frequency`
+[ -n "$F" ] && F=`expr $F / 1000` || F=`sed -n 's/^cpu MHz[^:]*: *\([0-9]*\).*/\1 (current)/p' $R/proc/cpuinfo 2>/dev/null | head -n 1`
+echo "TCGEN-H CPU Model|${M:-not read}"
+[ "${C:-0}" -gt 0 ] && echo "TCGEN-H CPU Cores (total)|$C" || echo "TCGEN-H CPU Cores (total)|not read"
+echo "TCGEN-H CPU Clock Speed (MHz)|${F:-not read}"
 echo "TCGEN-G-END ok"
 TCRUN_EOF_GUESTCFG
 }
@@ -1141,6 +1150,10 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
     if grep -q '^TCGEN-G-END ' "$W/gcfg.out"; then
       grep '^TCGEN-G ' "$W/gcfg.out" | cut -d' ' -f2- |
         awk -F'|' -v vm="$SN_VM" '{ v = $2; for (i = 3; i <= NF; i++) v = v "|" $i; print vm "\tguest\t" $1 "\t" v }' >> "$W/snap.rows"
+      if [ "$CH" = "-" ]; then         # BM server: the server is the host (CPU read in the server)
+        grep '^TCGEN-H ' "$W/gcfg.out" | cut -d' ' -f2- |
+          awk -F'|' -v vm="$SN_VM" '{ v = $2; for (i = 3; i <= NF; i++) v = v "|" $i; print vm "\thost\t" $1 "\t" v }' >> "$W/snap.rows"
+      fi
       SN_G=$((SN_G + 1))
     else
       SN_W="$SN_W guest OS settings of $SN_VM not read (ssh exit $SN_X: $(first "$W/gcfg.out"));"
@@ -1175,10 +1188,11 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
     tr -d '\r' < "$W/snap.rows" | awk -F'\t' -v vms="$(say $VMS)" -v now="$SN_T" -v h1="$(cfgl h1 group)" -v h2="$(cfgl h2 item)" \
       -v ltime="$(cfgl time 'collected at')" -v lbasic="$(cfgl basic 'VM basic information')" -v ladv="$(cfgl adv 'vm advanced config')" \
       -v lguest="$(cfgl guest 'Guest OS')" -v laff="$(cfgl aff 'CPU affinity')" -v resx="$(cfgl ref_esx 'time of the values (ESX host)')" \
-      -v rguest="$(cfgl ref_guest 'time of the values (guest)')" -v none="$(cfgl none '(none)')" -v lcat="$(cfgl cat 'CAT')" '
+      -v rguest="$(cfgl ref_guest 'time of the values (guest)')" -v none="$(cfgl none '(none)')" -v lcat="$(cfgl cat 'CAT')" \
+      -v lhost="$(cfgl host 'server basic information')" -v bm="$( [ "$CH" = "-" ] && say 1 || say 0)" '
       function q(s) { gsub(/"/, "\"\"", s); return "\"" s "\"" }
-      BEGIN { n = split(vms, vm, " "); ng = split("basic adv cat guest aff", g, " ")
-              lab["basic"] = lbasic; lab["adv"] = ladv; lab["guest"] = lguest; lab["aff"] = laff; lab["cat"] = lcat }
+      BEGIN { n = split(vms, vm, " "); ng = split("host basic adv cat guest aff", g, " ")
+              lab["basic"] = lbasic; lab["adv"] = ladv; lab["guest"] = lguest; lab["aff"] = laff; lab["cat"] = lcat; lab["host"] = lhost }
       NF >= 3 {
         if ($2 == "guest" && $3 == "Collected At") { gt[$1] = $4; next }
         k = $2 SUBSEP $3
@@ -1190,9 +1204,9 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
         line = q(ltime) "," q(""); for (i = 1; i <= n; i++) line = line "," q(now); printf "%s\r\n", line
         for (x = 1; x <= ng; x++) {
           G = g[x]; if (!cnt[G]) continue
-          line = q(lab[G]) "," q(G == "guest" ? rguest : resx)
+          line = q(lab[G]) "," q((G == "guest" || (G == "host" && bm == 1)) ? rguest : resx)
           for (i = 1; i <= n; i++) {
-            if (G == "guest") t = ((vm[i] in gt) && gt[vm[i]] != "") ? gt[vm[i]] : none
+            if (G == "guest" || (G == "host" && bm == 1)) t = ((vm[i] in gt) && gt[vm[i]] != "") ? gt[vm[i]] : none
             else t = ((vm[i], G) in got) ? now : none
             line = line "," q(t)
           }

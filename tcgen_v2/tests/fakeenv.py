@@ -110,6 +110,8 @@ GUEST_FILES = {
     "sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages": "0\n",
     "sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages": "16\n",
     "proc/cmdline": "BOOT_IMAGE=(hd0,gpt2)/vmlinuz root=/dev/mapper/rhel-root ro default_hugepagesz=1G hugepagesz=1G hugepages=16\n",
+    "proc/cpuinfo": "processor\t: 0\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 1\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 0\ncore id\t\t: 1\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 2\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 0\ncore id\t\t: 2\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 3\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 0\ncore id\t\t: 3\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 4\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 1\ncore id\t\t: 0\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 5\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 1\ncore id\t\t: 1\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 6\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 1\ncore id\t\t: 2\ncpu MHz\t\t: 2700.000\n\nprocessor\t: 7\nmodel name\t: Intel(R) Xeon(R)  6748P\nphysical id\t: 1\ncore id\t\t: 3\ncpu MHz\t\t: 2700.000\n\n",       # 2 소켓 x 4 코어 (BM 서버의 CPU 로 읽는다)
+    "sys/devices/system/cpu/cpu0/cpufreq/base_frequency": "2700000\n",
 }
 
 FAKE_SETSID = r"""#!%s
@@ -388,6 +390,11 @@ if args[:7] == ["hardware", "cpu", "cpuid", "raw", "list", "-c", "0"]:     # the
     if c.get("leaf10", True):
         sys.stdout.write("0x00000010  0x00000000  0x00000000  0x0000000e  0x00000000  0x00000000  \n")
         sys.stdout.write("0x00000010  0x00000001  0x%%08x  0x0000c000  0x0000000e  0x%%08x  \n" %% (c["ways"] - 1, c["closids"] - 1))
+    sys.exit(0)
+if args[:3] == ["hardware", "cpu", "list"]:          # one block per logical CPU (two shown)
+    for i in (0, 1):
+        sys.stdout.write("CPU:%%d\n   Id: %%d\n   Package Id: 0\n   Family: 6\n   Brand: Intel(R) Xeon(R)  6748P\n"
+                         "   Core Speed: 2700000000\n   Bus Speed: 100000000\n\n" %% (i, i))
     sys.exit(0)
 if args[:4] == ["hardware", "cpu", "global", "get"]:
     c = catcfg()

@@ -1,4 +1,4 @@
-# 테스트 실행 명령 생성기 (tcgen) v2.19
+# 테스트 실행 명령 생성기 (tcgen) v2.20
 
 > 이 생성기를 고치거나 AI 로 다시 만들 때는 `DEVELOPER.md`(구조, 설계 규칙, plan 형식, 시험)를 먼저 읽는다.
 
@@ -29,7 +29,9 @@ v2 는 v1.4 와 따로 설치하고 따로 실행한다. 프로그램 이름, �
 - 잡은 탭 4 에 적은 시작 시각에 시작한다. 진행 스크립트는 시작 시각을 변경하지 않는다.
 - 진행 스크립트는 잡이 끝났는지 확인하지 않는다. 다음 케이스의 시작 시각은 앞 케이스의 잡이 끝나는 때를 보고 사용자가 정한다.
 
-## 2. v2.12 부터 v2.19 까지 달라진 것
+## 2. v2.12 부터 v2.20 까지 달라진 것
+
+v2.20 은 구성 스냅샷에 `서버 기본 정보` 구간(CPU Model, CPU Cores (total), CPU Clock Speed (MHz))을 더했다(2026-12-03 사용자 요청 "호스트 CPU 모델, 코어수, Clock Speed 도 수집", "명령생성기에도 포함해줘"). ESX 케이스는 ESX 호스트에서, BM 서버 케이스는 그 서버 안에서 읽는다(8.3절). 구성 스냅샷 파일 이름에는 전부터 ESX 호스트 이름이 들어 있다(`tcrun-<실행 ID>-<ESX 호스트>-config-<번호>-<케이스>.csv`, BM 서버 케이스는 `noesx`). 점프 VM 파일이 바뀌었으므로 A 블록을 다시 붙여넣는다.
 
 v2.19 는 아이콘만 바꿨다. 창과 tcgen2.exe 의 아이콘이 짙은 남색 바탕의 초록 `>_` 와 주황 시계다(2026-12-01 사용자 요청 "성능리포트생성기랑 아이콘 똑같으니까 헤깔림"). 아이콘 파일은 `icon/tcgen2.ico` 이고 `icon/make_icon.py` 로 만든다. 동작은 v2.18 과 같지만 판 번호가 바뀌었으므로 A 블록을 다시 붙여넣는다.
 
@@ -914,6 +916,7 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 | :-- | :-- |
 | 남기는 때 | 등록한 케이스마다 잡 시작 10분 전(설정 영역의 `구성 스냅샷 N분 전`) |
 | 대상 | 그 케이스의 VM (이름이 있는 VM 행 전부) |
+| 서버 기본 정보 (v2.20) | CPU Model, CPU Cores (total), CPU Clock Speed (MHz). ESX 케이스는 ESX 호스트에서 읽는다(`esxcli hardware cpu list` 의 Brand, Core Speed, `esxcli hardware cpu global get` 의 CPU Cores). BM 서버 케이스는 그 서버 안에서 읽는다(`/proc/cpuinfo` 의 model name 과 물리 코어 수, `base_frequency`, 없으면 지금의 `cpu MHz`). 같은 값이 VM 열마다 들어간다. Clock Speed 는 Turbo 로 실제 동작하는 주파수가 아니다. 항목 이름은 New-ConfigSnapshot v1.2 와 같다 |
 | VM 설정 | ESX 호스트에서 각 VM 의 vmx 파일을 읽는다. VM 기본 정보(power state, cpu, cores per socket / sockets, memory, memory reservation, cpu shares, mem shares, latency sensitivity), vm advanced config(config_snapshot 의 12개 키와 이번 실행의 설정 프로파일이 다루는 vmx 키), CPU affinity |
 | Guest OS 설정 | 켜져 있는 VM 마다 한 번 접속해 읽는다: THP enabled, THP defrag, khugepaged scan_sleep_millisecs, khugepaged pages_to_scan, kernel.numa_balancing, hugepages 2MB nr_hugepages, hugepages 1GB nr_hugepages, default_hugepagesz (cmdline), kernel |
 | 배치 | config_snapshot 의 VM 표와 같다. 열은 구분, 항목, VM 이름. 구간의 첫 행은 값을 읽은 시각이다. vmx 에 없는 키와 읽지 못한 값은 `(없음)` 으로 적는다 |
@@ -1153,6 +1156,7 @@ v2 가 적용한 ESX 호스트 옵션과 vmx 의 키는 v1.4 로 돌아가도 �
 | v2.17 | CAT: 탭 4 의 `CAT` 칸과 CAT 창(프로파일, VM 역할, NUMA 노드별 그림), 설정 영역의 `CAT 호스트 정보`(확인 블록, 원복 블록). 진행 스크립트가 케이스의 설정과 VM 전원 뒤에 CAT 를 적용하고, 구성 스냅샷이 CAT 상태를 읽어 csv 와 Operations 에 남김. `tcrun cat <ESX 호스트>`. plan 에 `CAT`, `CATT`, `CATR` 줄(2026-11-23 사용자 요청) |
 | v2.18 | 탭 4 의 `역할 (리포트)` 칸과 리포트용 CSV 의 `VM 역할` 열(MAIN, SUB, BM). CAT 의 빈 칸 = 미적용(상태 확인 뒤 원복과 예약 해제, VM 을 다시 켜도 번호를 다시 주지 않음, Operations 에 Profile none 과 확인 시각). `tcrun status` 를 케이스별 항목과 색으로 바꿈(`-v` 는 이전 화면), `died` 를 `RUNNER GONE` 으로. 스냅샷 명령의 케이스별 결과 줄과 VM 별 출력 파일 |
 | v2.19 | 창과 tcgen2.exe 의 아이콘(`icon/tcgen2.ico`, 성능 리포트 생성기와 구분) |
+| v2.20 | 구성 스냅샷의 `서버 기본 정보` 구간(CPU Model, CPU Cores (total), CPU Clock Speed (MHz)) |
 
 ## 16. 개발 자료
 

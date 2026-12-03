@@ -75,7 +75,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.19"
+VERSION = "2.20"
 VMFS_ROOT = os.environ.get("TCGEN_VMFS_ROOT", "/vmfs/volumes")
 TMP = os.environ.get("TCGEN_TMP", "/tmp/tcgen")
 POLL = float(os.environ.get("TCGEN_POLL_SEC", "5"))
@@ -752,11 +752,38 @@ def snap_vm(name, lines, state, keys):
     return rows
 
 
+def host_cpu():
+    """The CPU of this ESX host for the config snapshot (v2.20, user request 2026-12-03: host CPU model, cores
+    and clock speed): [(item, value)] with the names of New-ConfigSnapshot v1.2. CPU Model and the clock from the first CPU of
+    "esxcli hardware cpu list" (Brand, Core Speed in Hz), the cores from "esxcli hardware cpu global get"."""
+    model = mhz = cores = ""
+    try:
+        rc, text = run(["esxcli", "hardware", "cpu", "list"], 120)
+        m = re.search(r"^\s*Brand:\s*(.+?)\s*$", text, re.M)
+        if m:
+            model = re.sub(r"\s+", " ", m.group(1))
+        m = re.search(r"^\s*Core Speed:\s*(\d+)", text, re.M)
+        if m:
+            mhz = str(int(round(int(m.group(1)) / 1000000.0)))
+    except Fail:
+        pass
+    try:
+        rc, text = run(["esxcli", "hardware", "cpu", "global", "get"], 60)
+        m = re.search(r"CPU Cores\s*:\s*(\d+)", text)
+        if m:
+            cores = m.group(1)
+    except Fail:
+        pass
+    return [("CPU Model", model or "not read"), ("CPU Cores (total)", cores or "not read"),
+            ("CPU Clock Speed (MHz)", mhz or "not read")]
+
+
 def cmd_snapshot(vms, keys, hosts=(), cat=False):
     """Read only: the settings of each VM as lines TCGEN-CFG <vm>|<group>|<item>|<value>, and the value that each host
     option of the spec (host </Section/Option>) has now as a line TCGEN-HOPT </Section/Option>|<value>."""
     table = all_vms()
     n = 0
+    cpu = host_cpu()
     for name in vms:
         try:
             row = find_vm(table, name)
@@ -766,6 +793,8 @@ def cmd_snapshot(vms, keys, hosts=(), cat=False):
             out("vm %s: settings not read: %s" % (name, e))
             out("TCGEN-CFG %s|basic|power state|not read" % name)
             continue
+        for item, value in cpu:          # the same host values in the column of every VM of the case
+            out("TCGEN-CFG %s|host|%s|%s" % (name, item, value.replace("\t", " ")))
         for group, item, value in snap_vm(name, lines, state, keys):
             out("TCGEN-CFG %s|%s|%s|%s" % (name, group, item, value.replace("\t", " ")))
         n += 1
