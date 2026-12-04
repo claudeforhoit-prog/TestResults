@@ -269,6 +269,18 @@ class CatDecisions(unittest.TestCase):
                     st=S.settings(cat_hosts=self.HOSTS))
         self.assertEqual(lines(res, "CATT"), ["CATT 001 esx01ev01 1 1", "CATT 001 esx01ev02 1 1", "CATT 001 esx01ev03 2 2"])
 
+    def test_d48_one_runner_per_bm_server(self):
+        """"BM 테스트할때 BM 종료하려면 noesx 로해야되는거같은데 / BM 여러개면어떻게됨??", "BM 서버마다나눠야지" (2026-12-04):
+        ESX 호스트가 없는 케이스는 BM 서버마다 진행 하나. 진행 이름은 서버 이름이고 tcrun stop 이 그 이름을 받는다. 진행이 서버마다
+        나뉘는 것은 test_tcrun 의 BmChainTests 가 본다."""
+        res = S.gen([S.case("b1", esx="", vms=[S.vm("bm01", "job_a")]), S.case("b2", esx="", vms=[S.vm("bm02", "job_a")])])
+        self.assertEqual(lines(res, "CHAIN"), ["CHAIN bm01", "CHAIN bm02"])
+        self.assertEqual(lines(res, "BM"), ["BM bm01", "BM bm02"])
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcrun.sh"), encoding="ascii") as f:
+            sh = f.read()
+        stop = sh.split("cmd_stop() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('ch_match "$1" "$CHF"', stop, "tcrun stop <서버 이름>")
+
 
 if __name__ == "__main__":
     unittest.main()

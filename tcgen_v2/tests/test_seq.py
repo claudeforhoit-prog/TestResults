@@ -608,7 +608,7 @@ class PlanTests(unittest.TestCase):
         t2 = int(time.mktime(dt.datetime(2026, 11, 16, 18, 0).timetuple()))
         tx = int(time.mktime(dt.datetime(2026, 11, 17, 4, 0).timetuple()))      # 잡 시작 16:00 + 최대 대기 12:00
         want = """TCGEN-PLAN 2
-VER 2.20
+VER 2.21
 RUNID 20261116-143000
 LOGDIR /data/log
 GEN 2026-11-16 14:30:00
@@ -621,7 +621,8 @@ SET BOOT_WAIT_MIN 30
 SET SHUTDOWN_WAIT_MIN 10
 ADDR esx01 10.0.0.11
 CHAIN esx01
-CHAIN -
+CHAIN vm-b
+BM vm-b
 RPTH 테스트 그룹,케이스명,설명,호스트 이름,잡 시작 시각,잡 종료 시각,VM,VM 역할
 CFGL h1 구분
 CFGL h2 항목
@@ -653,6 +654,7 @@ LIST     job: (none)
 LIST   ESX host esx01
 LIST     monitoring host_mon: /bin/sh /vmfs/volumes/ds1/mon/host_mon.sh start '%%H'
 LIST ---- no ESX host: 1 case
+LIST      BM server vm-b: tcrun status shows it as esx vm-b, tcrun stop vm-b ends only these cases
 LIST case 2/2  caseB   job start 2026-11-16 18:00
 LIST   vm vm-b
 LIST     job: /home/tester/bench/run_a.sh >> /home/tester/log/run_a-${TC_HOST}-${TC_START}.log 2>&1
@@ -685,7 +687,7 @@ EPAT 001  # tcgen caseA esx01$
 EMS 001 /bin/sh /vmfs/volumes/ds1/mon/host_mon.sh start '%%H' # tcgen caseA esx01
 EMX 001 /bin/sh /vmfs/volumes/ds1/mon/host_mon.sh stop # tcgen caseA esx01
 END 001
-CASE 002 - caseB
+CASE 002 vm-b caseB
 SEG 002 1
 START 002 %d 2026-11-16 18:00
 RPTA 002 ,caseB,,vm-b
@@ -696,7 +698,7 @@ JOB 002 vm-b TC_HOST=`hostname -s`; TC_START=`date +\\%%Y\\%%m\\%%d\\%%H\\%%M\\%
 END 002
 """ % (t1, tx, t2)
         self.assertEqual(res["plan"], want)
-        self.assertEqual(res["chains"], ["esx01", "-"])
+        self.assertEqual(res["chains"], ["esx01", "vm-b"])
         self.assertEqual(res["wipe_hosts"], ["esx01ev01", "esx01ev02", "vm-b"])
         self.assertEqual(res["run_id"], "20261116-143000")
         for gone in ("NOCHK", "PROC", "MAXWAIT"):
@@ -712,7 +714,7 @@ END 002
                      "설정 변경이 있는 케이스\n  T-30분 : VM 종료 -> 설정 적용 -> VM 전원 ON -> crontab 에 잡 등록\n",
                      "  T-10분 : 구성 스냅샷\n  T-5분 : 모니터링 시작\n  T : 잡 시작\n  잡 실행 중 : VM 접속 없음\n"
                      "  다음 케이스의 T-10분 : 모니터링 중지\n",
-                     "[ESX 호스트 esx01] 케이스 1개", "[ESX 호스트 없음] 케이스 1개",
+                     "[ESX 호스트 esx01] 케이스 1개", "[BM 서버 vm-b] 케이스 1개. ESX 호스트 없음.",
                      "1. caseA   잡 시작 2026-11-16 16:00\n",
                      "   설정과 VM 전원: 실행을 시작할 때 호스트와 비교한다. 다르면 11-16 15:30 에 VM 종료, 설정 적용, VM 전원 ON",
                      "   VM 전원: esx01ev01 켬, esx01ev02 켬, esx01ev03 켬, esx01ev04 켬",
@@ -724,7 +726,7 @@ END 002
         self.assertEqual(view.count("[타임라인]"), 1, "타임라인은 한 번만")
         for gone in ("공통 규칙", "잡 확인", "프로세스", "자동", "변경 작업 뒤 대기", "스냅샷 뒤 대기"):
             self.assertNotIn(gone, view, "v2.12 에서 없어진 설명")
-        self.assertNotIn("설정과 VM 전원", view.split("[ESX 호스트 없음]")[1], "ESX 호스트가 없는 케이스는 설정과 전원 줄이 없음")
+        self.assertNotIn("설정과 VM 전원", view.split("[BM 서버 vm-b]")[1], "ESX 호스트가 없는 케이스는 설정과 전원 줄이 없음")
         viewd = gen(self.two(), st=settings(jump_dir="/data/tcgen/"))["plan_view"]
         self.assertIn("점프 VM 작업 폴더 /data/tcgen,", viewd)
         self.assertIn("중지 sh /data/tcgen/tcrun stop (", viewd)
@@ -823,6 +825,58 @@ END 002
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+class BmChainTests(unittest.TestCase):
+    """BM 서버는 서버마다 진행 하나(v2.21. 사용자 요청 2026-12-04 "BM 테스트할때 BM 종료하려면 noesx 로해야되는거같은데 / BM
+    여러개면어떻게됨??", "BM 서버마다나눠야지"). 진행 이름 = 서버 이름, 서버가 여럿인 케이스는 + 로 이은 이름. plan 에 BM 줄."""
+
+    def test_one_chain_per_bm_server(self):
+        res = gen([case("b1", esx="", vms=[vm("bm01", "job_a")]), case("b2", esx="", vms=[vm("bm02", "job_a")]),
+                   case("b3", esx="", vms=[vm("bm01", "job_b4")]), case("e1")])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["chains"], ["bm01", "bm02", "esx01"])
+        plan = res["plan"]
+        for want in ("CHAIN bm01\nCHAIN bm02\nCHAIN esx01\nBM bm01\nBM bm02\n", "CASE 001 bm01 b1\n", "CASE 002 bm02 b2\n",
+                     "CASE 003 bm01 b3\n", "CASE 004 esx01 e1\n"):
+            self.assertIn(want, plan)
+        self.assertNotIn("CHAIN -", plan)
+        self.assertNotIn("BM esx01", plan)
+        self.assertIn("[BM 서버 bm01] 케이스 2개", res["plan_view"])
+        self.assertIn("LIST      BM server bm02: tcrun status shows it as esx bm02, tcrun stop bm02 ends only these cases\n", plan)
+        self.assertEqual([x.split()[2] for x in plan.splitlines() if x.startswith("SEG ")], ["1", "1", "0", "1"],
+                         "진행마다 첫 케이스가 SEG 1")
+        self.assertEqual(core.seq_chain(case("x", esx="", vms=[vm("bm01", "job_a"), vm("bm02"), vm("bm03", "job_a")])),
+                         "bm01+bm03", "잡, 모니터링이 없는 행은 그 케이스의 서버가 아님")
+        self.assertEqual(core.seq_chain(case("x")), "esx01")
+
+    def test_bm_case_with_two_servers(self):
+        res = gen([case("m1", esx="", vms=[vm("bm02", "job_a"), vm("bm01", "job_a")]),
+                   case("m2", esx="", vms=[vm("bm02", "job_b4"), vm("bm01", "job_a")])])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["chains"], ["bm02+bm01"], "표의 순서로 + 로 이음")
+        self.assertIn("CHAIN bm02+bm01\nBM bm02+bm01\n", res["plan"])
+        self.assertIn("CASE 002 bm02+bm01 m2\n", res["plan"])
+
+    def test_server_in_two_bm_chains_is_an_error(self):
+        res = gen([case("m1", esx="", vms=[vm("bm01", "job_a"), vm("bm02", "job_a")]),
+                   case("s1", esx="", vms=[vm("bm01", "job_a")])])
+        self.assertTrue(any("BM 서버 'bm01' 가 서버 구성이 다른 BM 케이스(bm01+bm02, bm01)에 모두 있음" in e for e in res["errors"]),
+                        res["errors"])
+
+    def test_bm_server_named_like_an_esx_host_or_noesx(self):
+        res = gen([case("e1"), case("b1", esx="", vms=[vm("esx01", "job_a")])])
+        self.assertTrue(any("BM 서버 'esx01' 이(가) 다른 케이스의 ESX 호스트 이름과 같음" in e for e in res["errors"]), res["errors"])
+        res = gen([case("b1", esx="", vms=[vm("noesx", "job_a")])])
+        self.assertTrue(any("BM 서버 이름 'noesx' 은(는) 쓸 수 없음" in e for e in res["errors"]), res["errors"])
+
+    def test_monitoring_stop_uses_the_next_case_of_the_same_bm_server(self):
+        """자동 모니터링 중지의 다음 케이스는 같은 진행(같은 BM 서버)의 다음 잡 케이스다."""
+        cs = with_starts([case("b1", esx="", vms=[vm("bm01", "job_a", ["guest_perf"])]),
+                          case("b2", esx="", vms=[vm("bm02", "job_a")]),
+                          case("b3", esx="", vms=[vm("bm01", "job_a")])])
+        got = core.seq_stop_view(cs, MON, settings(), now=NOW)
+        self.assertEqual(got[0]["mon_stop"], dt.datetime(2026, 11, 16, 19, 50), "b3(20:00) 의 10분 전. b2(18:00) 가 아님")
+
+
 class SettingsAndDataTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="tcgen_v2d_")
@@ -872,7 +926,7 @@ class SettingsAndDataTests(unittest.TestCase):
         return snap
 
     def test_names_differ_from_v1(self):
-        self.assertEqual(core.VERSION, "2.20")
+        self.assertEqual(core.VERSION, "2.21")
         for k in self.keys:
             os.environ.pop(k, None)
         self.assertEqual(os.path.basename(core.default_data_dir()), "tcgen2_data")
@@ -1102,8 +1156,9 @@ class SeqStartTests(unittest.TestCase):
         self.assertEqual(res["errors"], [])
         self.assertIn("SET PREP_LEAD_MIN 30\n", res["plan"])
         self.assertEqual([x for x in res["plan"].split("\n") if x.startswith("SEG ")],
-                         ["SEG 001 1", "SEG 002 0", "SEG 003 1", "SEG 004 0", "SEG 005 1", "SEG 006 1", "SEG 007 0"],
-                         "ESX 호스트의 첫 케이스와 설정이 앞 케이스와 다른 케이스가 1. ESX 호스트가 없는 케이스는 첫 케이스만 1")
+                         ["SEG 001 1", "SEG 002 0", "SEG 003 1", "SEG 004 0", "SEG 005 1", "SEG 006 1", "SEG 007 1"],
+                         "ESX 호스트의 첫 케이스와 설정이 앞 케이스와 다른 케이스가 1. ESX 호스트가 없는 케이스는 진행(BM 서버, v2.21)의 "
+                         "첫 케이스만 1. bm1, bm2 는 진행이 다름")
         view = res["plan_view"]
         self.assertIn("   설정과 VM 전원: 실행을 시작할 때 호스트와 비교한다. 다르면 11-16 19:30 에 VM 종료, 설정 적용, VM 전원 ON", view)
         self.assertIn("   설정과 VM 전원: 앞 케이스와 다르다. 11-16 23:30 에 호스트와 비교하고, 다르면 VM 종료, 설정 적용, VM 전원 ON", view)

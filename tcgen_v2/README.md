@@ -1,4 +1,4 @@
-# 테스트 실행 명령 생성기 (tcgen) v2.20
+# 테스트 실행 명령 생성기 (tcgen) v2.21
 
 > 이 생성기를 고치거나 AI 로 다시 만들 때는 `DEVELOPER.md`(구조, 설계 규칙, plan 형식, 시험)를 먼저 읽는다.
 
@@ -29,9 +29,14 @@ v2 는 v1.4 와 따로 설치하고 따로 실행한다. 프로그램 이름, �
 - 잡은 탭 4 에 적은 시작 시각에 시작한다. 진행 스크립트는 시작 시각을 변경하지 않는다.
 - 진행 스크립트는 잡이 끝났는지 확인하지 않는다. 다음 케이스의 시작 시각은 앞 케이스의 잡이 끝나는 때를 보고 사용자가 정한다.
 
-## 2. v2.12 부터 v2.20 까지 달라진 것
+## 2. v2.12 부터 v2.21 까지 달라진 것
 
-v2.20 은 구성 스냅샷에 `서버 기본 정보` 구간(CPU Model, CPU Cores (total), CPU Clock Speed (MHz))을 더했다(2026-12-03 사용자 요청 "호스트 CPU 모델, 코어수, Clock Speed 도 수집", "명령생성기에도 포함해줘"). ESX 케이스는 ESX 호스트에서, BM 서버 케이스는 그 서버 안에서 읽는다(8.3절). 구성 스냅샷 파일 이름에는 전부터 ESX 호스트 이름이 들어 있다(`tcrun-<실행 ID>-<ESX 호스트>-config-<번호>-<케이스>.csv`, BM 서버 케이스는 `noesx`). 점프 VM 파일이 바뀌었으므로 A 블록을 다시 붙여넣는다.
+v2.21 은 두 가지를 바꿨다. 점프 VM 파일이 바뀌었으므로 A 블록을 다시 붙여넣는다.
+
+- BM 서버마다 진행이 하나다(2026-12-04 사용자 요청 "BM 테스트할때 BM 종료하려면 noesx 로해야되는거같은데 / BM 여러개면어떻게됨??", "BM 서버마다나눠야지"). v2.20 까지는 ESX 호스트 칸이 빈 케이스를 모두 한 진행(`noesx`)으로 묶었다. 이제 진행 이름이 서버 이름이다. `tcrun status` 는 `esx bm01` 로 보이고, `sh ~/.tcgen/tcrun stop bm01` 은 bm01 의 케이스만 끝낸다. 로그, 결과, 구성 스냅샷 파일 이름의 `noesx` 자리에도 서버 이름이 들어간다. 같은 서버의 실행은 같은 ESX 호스트의 실행처럼 대기한다(7.8절).
+- 구성 스냅샷 csv 의 `cores per socket / sockets` 행을 `cores per socket` 행과 `sockets` 행으로 나눴다(2026-12-04 사용자 요청 "core per socket / socket 으로 하니까 날짜로 변환돼서 행을 분리해줘"). 엑셀이 `8 / 2` 를 날짜로 바꿨기 때문이다(8.3절).
+
+v2.20 은 구성 스냅샷에 `서버 기본 정보` 구간(CPU Model, CPU Cores (total), CPU Clock Speed (MHz))을 더했다(2026-12-03 사용자 요청 "호스트 CPU 모델, 코어수, Clock Speed 도 수집", "명령생성기에도 포함해줘"). ESX 케이스는 ESX 호스트에서, BM 서버 케이스는 그 서버 안에서 읽는다(8.3절). 구성 스냅샷 파일 이름에는 전부터 ESX 호스트 이름이 들어 있다(`tcrun-<실행 ID>-<ESX 호스트>-config-<번호>-<케이스>.csv`, BM 서버 케이스는 v2.20 까지 `noesx`, v2.21 부터 서버 이름). 점프 VM 파일이 바뀌었으므로 A 블록을 다시 붙여넣는다.
 
 v2.19 는 아이콘만 바꿨다. 창과 tcgen2.exe 의 아이콘이 짙은 남색 바탕의 초록 `>_` 와 주황 시계다(2026-12-01 사용자 요청 "성능리포트생성기랑 아이콘 똑같으니까 헤깔림"). 아이콘 파일은 `icon/tcgen2.ico` 이고 `icon/make_icon.py` 로 만든다. 동작은 v2.18 과 같지만 판 번호가 바뀌었으므로 A 블록을 다시 붙여넣는다.
 
@@ -621,7 +626,7 @@ files in /home/<계정>/tcgen_log : tcrun-20261120-100000-jobs.csv (which jobs a
 | 명령 (점프 VM) | 하는 일 |
 | :-- | :-- |
 | `sh ~/.tcgen/tcrun status` | 마지막 실행의 모든 ESX 호스트, 진행 중이거나 대기 중인 실행, crontab 줄이 남은 실행의 상태를 보인다. ESX 호스트마다 케이스를 한 항목씩 보인다(아래 예). `-a` 를 주면 점프 VM 에 남은 모든 실행을 보인다. `-v` 를 주면 v2.17 까지의 화면(상태 파일의 줄과 로그의 마지막 세 줄)을 보인다. `tcrun stop` 으로 지운 실행은 나오지 않는다 |
-| `sh ~/.tcgen/tcrun stop [ESX 호스트]` | 실행을 끝내고 지운다(아래 표의 순서). ESX 호스트를 적으면 그 ESX 호스트의 실행만 다룬다 |
+| `sh ~/.tcgen/tcrun stop [ESX 호스트]` | 실행을 끝내고 지운다(아래 표의 순서). ESX 호스트를 적으면 그 ESX 호스트의 실행만 다룬다. BM 서버 케이스는 서버 이름을 적는다(v2.21, 7.8절). v2.20 까지 시작한 BM 실행은 `noesx` 를 적는다 |
 | `sh ~/.tcgen/tcrun cat <ESX 호스트>` | 그 ESX 호스트의 지금 CAT 상태를 보인다: L3 way 수, LLC instance 마다 closID 0~3 의 마스크와 예약, VM 마다 vCPU 의 rmID/closID, way 그림. 읽기만 한다(v2.17) |
 | `sh ~/.tcgen/tcrun key` | ESX 호스트에 넣을 키 줄을 다시 출력한다 |
 | `sh ~/.tcgen/tcrun version` | 설치된 판 |
@@ -789,7 +794,7 @@ stop finished: tcrun status shows no run now. The logs and records stay in the l
 | 중지: 자동이고 그 ESX 호스트의 마지막 케이스 | 최대 대기를 적었으면 잡 시작 + 최대 대기. 적지 않았으면 중지 줄을 등록하지 않는다. 같은 ESX 호스트의 다음 실행이 첫 잡 시작 30분 전에 중지 명령을 실행하고, `tcrun stop` 도 중지 명령을 실행한다 |
 
 - 탭 2 에서 중지 명령을 비운 모니터링은 중지하지 않는다.
-- ESX 호스트가 없는 케이스(BM 서버)는 그 케이스끼리 한 묶음으로 보고 같은 규칙을 쓴다.
+- ESX 호스트가 없는 케이스(BM 서버)는 같은 진행(7.8절)의 케이스끼리 같은 규칙을 쓴다. 다음 케이스는 같은 서버의 다음 잡 케이스다(v2.21. v2.20 까지는 ESX 호스트가 없는 모든 케이스의 다음 케이스).
 - 다음 케이스가 설정 변경 케이스이면, 그 케이스의 VM 종료와 설정 적용(잡 시작 30분 전)이 앞 케이스의 모니터링 중지(10분 전)보다 먼저다. 이 사이의 ESX 모니터링 값에는 다음 케이스의 VM 종료와 켜기가 들어간다. VM 의 모니터링은 VM 종료 때 끝나고, 앞 케이스의 중지 줄은 VM 이 다시 켜진 뒤에 실행된다.
 - 적용 체크한 케이스의 모니터링 중지는 적용 체크할 때의 값으로 고정된다.
 - 등록하려는 때에 모니터링 시작 시각이 이미 지났으면(설정 변경이 늦게 끝난 경우) 1분 이상 남은 가장 이른 분에 모니터링을 시작하게 등록하고 로그에 WARN 을 남긴다. 잡 시작 시각은 그대로다.
@@ -820,7 +825,13 @@ P 블록은 첫 케이스의 설정이 호스트와 다르고 설정을 변경�
 ESX 호스트 칸을 비운 케이스는 설정과 전원을 다루지 않는다. 잡과 모니터링만 등록한다.
 
 - VM 이름 칸에 BM 서버의 호스트 이름을 적는다. 서버는 켜져 있어야 하고, 점프 VM 에서 VM 접속 계정으로 ssh 로그인이 돼야 한다.
-- ESX 호스트가 없는 케이스들은 한 진행(`noesx`)으로 묶여 표의 순서대로 처리된다. 설정 변경이 없으므로 S 블록 직후에 모두 등록된다.
+- 진행은 BM 서버마다 하나다(v2.21, 2026-12-04 사용자 요청 "BM 서버마다나눠야지"). 진행 이름은 서버 이름이고, 같은 서버의 케이스는 표의 순서대로 처리된다. 설정 변경이 없으므로 S 블록 직후에 모두 등록된다. 서버끼리는 서로 기다리지 않는다.
+- `tcrun status` 는 `esx <서버>` 로 보이고, `sh ~/.tcgen/tcrun stop <서버>` 는 그 서버의 진행만 끝낸다. 로그 폴더의 파일 이름에도 서버 이름이 들어간다(8절).
+- 같은 서버의 다음 실행은 ESX 호스트와 같이 대기하고, 앞 실행이 남긴 줄을 첫 잡 시작 30분 전에 지운다(7.6절).
+- 잡이나 모니터링이 있는 서버가 여럿인 케이스는 진행 하나에서 처리한다. 진행 이름은 서버 이름을 표의 순서대로 `+` 로 이은 이름이다(예: `bm01+bm02`). `tcrun stop bm01` 은 이 진행도 끝낸다(그 진행이 bm01 을 쓰므로 bm02 의 케이스도 함께 끝난다).
+- 한 서버가 서버 구성이 다른 케이스에 함께 있으면(`bm01` 케이스와 `bm01+bm02` 케이스) [명령어 생성] 이 오류로 알린다. 두 진행은 서로 기다리지 않아 같은 서버를 동시에 쓰게 되기 때문이다. 이 검사는 한 번에 생성한 케이스 안에서만 한다. 따로 생성한 실행의 `bm01` 진행과 `bm01+bm02` 진행은 서로 대기하지 않는다.
+- 서버 이름이 다른 케이스의 ESX 호스트 이름과 같거나 `noesx` 이면 [명령어 생성] 이 오류로 알린다(점프 VM 의 파일 이름이 겹친다).
+- v2.20 까지의 판으로 시작한 BM 실행(진행 `noesx`)은 v2.21 의 BM 서버 실행이 대기하고(그 실행이 아직 진행 중이면), 그 실행이 남긴 줄을 지운다. `tcrun stop` 과 `tcrun stop noesx` 도 지운다. `tcrun stop bm01` 은 `noesx` 실행을 다루지 않는다.
 - 구성 스냅샷은 Guest OS 구간만 남긴다. `스냅샷 때 VM 에서 실행할 명령` 은 BM 서버에서도 실행한다.
 - 리포트용 CSV 와 `perfreport_cases.csv` 의 `호스트 이름` 열에는 BM 서버 이름이 들어간다(9.2절).
 
@@ -847,7 +858,7 @@ CAT catw15p13s2 set on esx esx01 for case k1: 2 LLC instance(s), 3 mask(s), 2 VM
 
 ## 8. 점프 VM 로그 폴더의 파일
 
-`~/tcgen_log` 는 설정 영역의 `점프 VM 로그 폴더` 를 비웠을 때의 위치다. ESX 호스트를 적지 않은 케이스는 파일 이름의 호스트 자리에 `noesx` 가 들어간다. 글은 ASCII 영어이고 시각은 점프 VM 의 현지 시각이다.
+`~/tcgen_log` 는 설정 영역의 `점프 VM 로그 폴더` 를 비웠을 때의 위치다. ESX 호스트를 적지 않은 케이스는 파일 이름의 호스트 자리에 BM 서버 이름(서버가 여럿이면 `bm01+bm02` 처럼 `+` 로 이은 이름)이 들어간다(v2.21. v2.20 까지는 `noesx`). 글은 ASCII 영어이고 시각은 점프 VM 의 현지 시각이다.
 
 | 파일 | 내용 |
 | :-- | :-- |
@@ -917,11 +928,12 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 | 남기는 때 | 등록한 케이스마다 잡 시작 10분 전(설정 영역의 `구성 스냅샷 N분 전`) |
 | 대상 | 그 케이스의 VM (이름이 있는 VM 행 전부) |
 | 서버 기본 정보 (v2.20) | CPU Model, CPU Cores (total), CPU Clock Speed (MHz). ESX 케이스는 ESX 호스트에서 읽는다(`esxcli hardware cpu list` 의 Brand, Core Speed, `esxcli hardware cpu global get` 의 CPU Cores). BM 서버 케이스는 그 서버 안에서 읽는다(`/proc/cpuinfo` 의 model name 과 물리 코어 수, `base_frequency`, 없으면 지금의 `cpu MHz`). 같은 값이 VM 열마다 들어간다. Clock Speed 는 Turbo 로 실제 동작하는 주파수가 아니다. 항목 이름은 New-ConfigSnapshot v1.2 와 같다 |
-| VM 설정 | ESX 호스트에서 각 VM 의 vmx 파일을 읽는다. VM 기본 정보(power state, cpu, cores per socket / sockets, memory, memory reservation, cpu shares, mem shares, latency sensitivity), vm advanced config(config_snapshot 의 12개 키와 이번 실행의 설정 프로파일이 다루는 vmx 키), CPU affinity |
+| VM 설정 | ESX 호스트에서 각 VM 의 vmx 파일을 읽는다. VM 기본 정보(power state, cpu, cores per socket, sockets, memory, memory reservation, cpu shares, mem shares, latency sensitivity), vm advanced config(config_snapshot 의 12개 키와 이번 실행의 설정 프로파일이 다루는 vmx 키), CPU affinity |
 | Guest OS 설정 | 켜져 있는 VM 마다 한 번 접속해 읽는다: THP enabled, THP defrag, khugepaged scan_sleep_millisecs, khugepaged pages_to_scan, kernel.numa_balancing, hugepages 2MB nr_hugepages, hugepages 1GB nr_hugepages, default_hugepagesz (cmdline), kernel |
 | 배치 | config_snapshot 의 VM 표와 같다. 열은 구분, 항목, VM 이름. 구간의 첫 행은 값을 읽은 시각이다. vmx 에 없는 키와 읽지 못한 값은 `(없음)` 으로 적는다 |
 | CAT | ESX 호스트에서 읽는다. profile(이 실행이 적용한 CAT), L3 ways, LLC instances, closID 0, 1, 2 mask(첫 LLC instance. instance 끼리 값이 다르면 instance 마다), check(이 실행이 마지막으로 적용한 CAT 와 같은지. `PASS` 또는 `FAIL: <이유>`), role, rmID/closID of the vCPUs, L3 ways of the VM |
 | 형식 | UTF-8(BOM), 줄 끝 CR+LF. 엑셀에서 열린다 |
+| cores per socket, sockets (v2.21) | v2.20 까지는 `cores per socket / sockets` 한 행(`8 / 2`)이었는데 엑셀이 날짜로 바꿔 두 행으로 나눴다(2026-12-04 사용자 요청). sockets 는 cpu 를 cores per socket 으로 나눈 값이고, 나누어떨어지지 않으면 `?` 다 |
 
 - vCenter 가 아니라 ESX 호스트의 vmx 파일에서 읽는다. vmx 에 적히지 않은 기본값은 `(없음)` 으로 나온다.
 - 전원 끔인 VM 은 VM 설정만 적고 Guest OS 값은 `(없음)` 이다. ESX 호스트를 적지 않은 케이스는 Guest OS 구간만 있다.
@@ -1157,6 +1169,7 @@ v2 가 적용한 ESX 호스트 옵션과 vmx 의 키는 v1.4 로 돌아가도 �
 | v2.18 | 탭 4 의 `역할 (리포트)` 칸과 리포트용 CSV 의 `VM 역할` 열(MAIN, SUB, BM). CAT 의 빈 칸 = 미적용(상태 확인 뒤 원복과 예약 해제, VM 을 다시 켜도 번호를 다시 주지 않음, Operations 에 Profile none 과 확인 시각). `tcrun status` 를 케이스별 항목과 색으로 바꿈(`-v` 는 이전 화면), `died` 를 `RUNNER GONE` 으로. 스냅샷 명령의 케이스별 결과 줄과 VM 별 출력 파일 |
 | v2.19 | 창과 tcgen2.exe 의 아이콘(`icon/tcgen2.ico`, 성능 리포트 생성기와 구분) |
 | v2.20 | 구성 스냅샷의 `서버 기본 정보` 구간(CPU Model, CPU Cores (total), CPU Clock Speed (MHz)) |
+| v2.21 | BM 서버마다 진행 하나(진행 이름 = 서버 이름, `tcrun stop <서버>`). plan 에 `BM` 줄. 구성 스냅샷의 `cores per socket` 과 `sockets` 를 두 행으로 나눔(2026-12-04 사용자 요청) |
 
 ## 16. 개발 자료
 

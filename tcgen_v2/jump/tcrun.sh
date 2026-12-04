@@ -1,5 +1,5 @@
 #!/bin/sh
-# tcrun 2.20 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
+# tcrun 2.21 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
 # (setting of tcgen, ~/.tcgen when empty). tcrun uses the folder it is in as its work folder (D below).
 #
 #   sh <work folder>/tcrun check <plan>       read-only checks: ESX key login, tools, VMs, settings and power, VM login, clocks
@@ -15,6 +15,9 @@
 #                                             start, jobs that run are not touched), the monitoring that has started is
 #                                             stopped with its stop commands, and the run is removed from tcrun status.
 #                                             The logs and records in the log folder stay
+#                                             esx: an ESX host, or a BM server (the cases without an ESX host run in one
+#                                             chain per BM server, named after the server; a case on several servers:
+#                                             the names joined with +, which tcrun stop ends for each of its servers)
 #   sh <work folder>/tcrun cat <esx>          read only: the CAT state of an ESX host now (L3 ways, masks of every LLC
 #                                             instance, rmID/closID of the vCPUs of the running VMs) and a diagram of it
 #   sh <work folder>/tcrun key                print the line that registers the ssh key of this jump VM on an ESX host
@@ -40,7 +43,7 @@
 # first lines, or until "tcrun stop".
 # Record of the registration: <log folder>/tcrun-<run id>-jobs.csv (case, esx, vm, job_start, crontab).
 
-TCRUN_VERSION=2.20
+TCRUN_VERSION=2.21
 case "$0" in        # the work folder is the folder of this file
   */tcrun) D=$(cd "${0%/tcrun}" 2>/dev/null && pwd) ;;
   tcrun) D=$(pwd) ;;
@@ -91,13 +94,30 @@ vhas() { grep -q "^$1 $SEQ $(bre "$2") " "$PLAN"; }
 target() { grep "^VM $SEQ $(bre "$1") " "$PLAN" | head -n 1 | cut -d' ' -f4; }
 chains() { grep '^CHAIN ' "$PLAN" | cut -d' ' -f2; }
 chfile() { if [ "$1" = "-" ]; then say noesx; else say "$1"; fi; }
+# A chain without an ESX host (BM servers, tcgen 2.21): its name is the BM server name (several servers of one case:
+# joined with +) and the plan has a line "BM <name>". Plans of tcgen 2.20 and earlier have one such chain, named "-"
+# (file name noesx). The ESX steps (settings, VM power, CAT, ESX login) are not done for these chains.
+bmch() { [ "$1" = "-" ] || grep -qxF "BM $1" "$PLAN"; }
+chtoken() { if [ "$1" = noesx ]; then say -; else say "$1"; fi; }    # chtoken <file name>: the chain name in its plan
+ch_match() {        # ch_match <name given to tcrun stop> <chain file name>: 0 = the same, or a BM server of a joined chain
+  [ "$1" = "$2" ] && return 0
+  case "+$2+" in *"+$1+"*) return 0 ;; esac
+  return 1
+}
+rel_files() {       # the chain file names whose runs this chain waits for and takes the lines over from: its own name, and
+                    # for a BM server chain also noesx (the BM chain of tcgen 2.20 and earlier, which held every BM server)
+  say "$CHF"
+  if bmch "$CH" && [ "$CHF" != noesx ]; then say noesx; fi
+}
+it_rid() { say "${1%%/*}"; }                                   # items of open_runs and QWAIT: "<run id>" (a run of this
+it_f() { case "$1" in */*) say "${1#*/}" ;; *) say "$CHF" ;; esac; }   # chain) or "<run id>/<chain file name>"
 esxaddr() {
   EA=$(grep "^ADDR $(bre "$1") " "$PLAN" | head -n 1 | cut -d' ' -f3)
   say "${EA:-$1}"
 }
 
 names_ok() {        # the names of case $SEQ are safe to put on a command line (the generator already checks them)
-  grep "^CASE $SEQ " "$PLAN" | grep -q -v '^CASE [0-9]* [A-Za-z0-9._-][A-Za-z0-9._-]* [A-Za-z0-9._-][A-Za-z0-9._-]*$' && return 1
+  grep "^CASE $SEQ " "$PLAN" | grep -q -v '^CASE [0-9]* [A-Za-z0-9._-][A-Za-z0-9._+-]* [A-Za-z0-9._-][A-Za-z0-9._-]*$' && return 1
   grep "^VM $SEQ " "$PLAN" | cut -d' ' -f3- | grep -q -v '^[A-Za-z0-9._][A-Za-z0-9._-]* [A-Za-z0-9._][A-Za-z0-9._@-]*$' && return 1
   grep -E "^(AV|PAT|MS|JOB|MX|OFF) $SEQ " "$PLAN" | cut -d' ' -f3 | grep -q -v '^[A-Za-z0-9._][A-Za-z0-9._-]*$' && return 1
   for NO_V in $(grep "^OFF $SEQ " "$PLAN" | cut -d' ' -f3); do
@@ -892,7 +912,7 @@ cat_apply() {       # set the CAT of case $SEQ (CAT lines) on the ESX host. "non
   return 0
 }
 cat_step() {        # the CAT step of a case that starts a part (SEG 1), after its settings and VM power. 1 = stop requested
-  [ "$CH" != "-" ] || return 0
+  ! bmch "$CH" || return 0
   # no CAT lines: the CAT column is empty and [CAT host info] has no line for this host. Nothing is changed; the config
   # snapshot records the state (WARN when CAT is set). VMs powered on again keep rmID/closID 0: tcrun does not give them
   # the numbers of an earlier CAT again (user decision 2026-12-01)
@@ -1113,7 +1133,7 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
   rm -f "$W/cat.host" "$W/cat.vm" "$W/cat.sum"
   # the command at the snapshot is not started later than 2 min before the job start
   SN_DL=$((AT / 60 * 60 - 120))
-  if [ "$CH" != "-" ]; then          # VM settings: read on the ESX host
+  if ! bmch "$CH"; then          # VM settings: read on the ESX host
     {
       for SN_VM in $VMS; do say "vm $SN_VM"; done
       grep '^AV [0-9]* ' "$PLAN" | cut -d' ' -f4- | sed 's/=.*//' | sort -u | sed 's/^/key /'
@@ -1150,7 +1170,7 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
     if grep -q '^TCGEN-G-END ' "$W/gcfg.out"; then
       grep '^TCGEN-G ' "$W/gcfg.out" | cut -d' ' -f2- |
         awk -F'|' -v vm="$SN_VM" '{ v = $2; for (i = 3; i <= NF; i++) v = v "|" $i; print vm "\tguest\t" $1 "\t" v }' >> "$W/snap.rows"
-      if [ "$CH" = "-" ]; then         # BM server: the server is the host (CPU read in the server)
+      if bmch "$CH"; then         # BM server: the server is the host (CPU read in the server)
         grep '^TCGEN-H ' "$W/gcfg.out" | cut -d' ' -f2- |
           awk -F'|' -v vm="$SN_VM" '{ v = $2; for (i = 3; i <= NF; i++) v = v "|" $i; print vm "\thost\t" $1 "\t" v }' >> "$W/snap.rows"
       fi
@@ -1189,7 +1209,7 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
       -v ltime="$(cfgl time 'collected at')" -v lbasic="$(cfgl basic 'VM basic information')" -v ladv="$(cfgl adv 'vm advanced config')" \
       -v lguest="$(cfgl guest 'Guest OS')" -v laff="$(cfgl aff 'CPU affinity')" -v resx="$(cfgl ref_esx 'time of the values (ESX host)')" \
       -v rguest="$(cfgl ref_guest 'time of the values (guest)')" -v none="$(cfgl none '(none)')" -v lcat="$(cfgl cat 'CAT')" \
-      -v lhost="$(cfgl host 'server basic information')" -v bm="$( [ "$CH" = "-" ] && say 1 || say 0)" '
+      -v lhost="$(cfgl host 'server basic information')" -v bm="$( bmch "$CH" && say 1 || say 0)" '
       function q(s) { gsub(/"/, "\"\"", s); return "\"" s "\"" }
       BEGIN { n = split(vms, vm, " "); ng = split("host basic adv cat guest aff", g, " ")
               lab["basic"] = lbasic; lab["adv"] = ladv; lab["guest"] = lguest; lab["aff"] = laff; lab["cat"] = lcat; lab["host"] = lhost }
@@ -1618,7 +1638,7 @@ jobs_rows() {       # jobs_rows <text>: one row for every VM of case $CNAME that
 }
 need_change() {     # 0 = the settings or the VM power of case $SEQ differ from what the hosts have now (NC_T says what).
                     # 1 = everything is as wanted, or the case has nothing on an ESX host. 2 = could not be read ($WHY)
-  [ "$CH" != "-" ] || return 1
+  ! bmch "$CH" || return 1
   if ! has AH && ! has AV && [ -z "$VMS" ]; then return 1; fi
   STEP=compare; setstate running "comparing the settings and the VM power with the ESX host"
   mk_spec
@@ -1943,7 +1963,7 @@ run_case() {
           return 1
         fi
       fi
-      if [ "$CH" != "-" ] && [ -n "$VMS" ]; then
+      if ! bmch "$CH" && [ -n "$VMS" ]; then
         power_vms || return 1
       fi
       last_on
@@ -2060,7 +2080,7 @@ cmd_run() {
   load_plan "$1"
   CH=$2
   [ -n "$CH" ] || { say "usage: tcrun run <plan> <esx>"; exit 2; }
-  case "$CH" in -?*|*[!A-Za-z0-9._-]*) say "tcrun: bad ESX host name: $CH"; exit 2 ;; esac
+  case "$CH" in -?*|*[!A-Za-z0-9._+-]*) say "tcrun: bad ESX host name: $CH"; exit 2 ;; esac
   if [ "$PVER" != "$TCRUN_VERSION" ]; then
     say "tcrun $TCRUN_VERSION cannot run a plan made by tcgen $PVER. Paste block A of that tcgen again."
     exit 3
@@ -2086,11 +2106,13 @@ cmd_run() {
   # (this run waits for them in the queue), then write the pid file of this runner
   QWAIT=
   lock_md; CR_LK=$?
-  for CR_P in "$D"/runs/*/"$CHF".pid; do
-    [ "$CR_P" = "$PIDF" ] && continue
-    alive "$CR_P" || continue
-    CR_P=${CR_P%/*}
-    QWAIT="$QWAIT ${CR_P##*/}"
+  for CR_X in $(rel_files); do
+    for CR_P in "$D"/runs/*/"$CR_X".pid; do
+      [ "$CR_P" = "$PIDF" ] && continue
+      alive "$CR_P" || continue
+      CR_P=${CR_P%/*}
+      if [ "$CR_X" = "$CHF" ]; then QWAIT="$QWAIT ${CR_P##*/}"; else QWAIT="$QWAIT ${CR_P##*/}/$CR_X"; fi
+    done
   done
   say $$ > "$PIDF"
   [ "$CR_LK" = 0 ] && unlock_md
@@ -2099,7 +2121,7 @@ cmd_run() {
   trap 'on_signal' 2 15
   trap '' 1
   EADDR=$(esxaddr "$CH")
-  if [ "$CH" != "-" ] && ! addr_ok "$EADDR"; then say "tcrun: bad ESX address in the plan for $CH"; exit 2; fi
+  if ! bmch "$CH" && ! addr_ok "$EADDR"; then say "tcrun: bad ESX address in the plan for $CH"; exit 2; fi
   ssh_setup
   [ -s "$RES" ] || say "case,esx,apply,begin,vms_on,monitor_start,job_start,first_seen,job_end,monitor_stop,end,status" > "$RES"
   jobs_head
@@ -2218,25 +2240,29 @@ open_case_name() {  # open_case_name <run dir> <host file name>: the cases of th
   if [ "$OC_N" = 1 ]; then say "$OC_FIRST"; else say "$OC_FIRST and $((OC_N - 1)) more"; fi
 }
 open_runs() {       # open_runs [done]: run ids (other than this run) whose runner for ESX host $CHF has ended with a case open.
-                    # "done": only those that ended as done (a case that was not checked and has no end time)
-  for OR_F in "$D"/runs/*/"$CHF".work/times; do
-    [ -s "$OR_F" ] || continue
-    OR_D=${OR_F%/*}; OR_D=${OR_D%/*}
-    [ "${OR_D##*/}" = "$RUNID" ] && continue
-    alive "$OR_D/$CHF.pid" && continue
-    if [ "$1" = done ] && [ "$(state_of "$OR_D" "$CHF")" != done ]; then continue; fi
-    say "${OR_D##*/}"
+                    # "done": only those that ended as done (a case that was not checked and has no end time).
+                    # A BM server chain also gets "<run id>/noesx" for runs of tcgen 2.20 and earlier (rel_files)
+  for OR_X in $(rel_files); do
+    for OR_F in "$D"/runs/*/"$OR_X".work/times; do
+      [ -s "$OR_F" ] || continue
+      OR_D=${OR_F%/*}; OR_D=${OR_D%/*}
+      [ "${OR_D##*/}" = "$RUNID" ] && continue
+      alive "$OR_D/$OR_X.pid" && continue
+      if [ "$1" = done ] && [ "$(state_of "$OR_D" "$OR_X")" != done ]; then continue; fi
+      if [ "$OR_X" = "$CHF" ]; then say "${OR_D##*/}"; else say "${OR_D##*/}/$OR_X"; fi
+    done
   done
 }
 host_block() {      # prints why run $RUNID must not be started for ESX host $CH now (prints nothing when it may start).
                     # Needs PLAN, RUNID, CH, CHF. A run that ended as done may have left lines whose times have passed:
                     # the next run removes them (take_over). A run that ended in another way may have left lines of jobs
                     # that have not started yet: those must be removed first
-  for HB_R in $(open_runs); do
+  for HB_I in $(open_runs); do
+    HB_R=$(it_rid "$HB_I"); HB_F=$(it_f "$HB_I")
     HB_D=$D/runs/$HB_R
-    HB_S=$(state_of "$HB_D" "$CHF")
+    HB_S=$(state_of "$HB_D" "$HB_F")
     [ "$HB_S" = done ] && continue
-    say "run $HB_R of this ESX host $(ended_text "$HB_S") and crontab lines of its case(s) are still on the hosts ($(open_case_name "$HB_D" "$CHF")): their jobs may still start. Remove them first: sh $D/tcrun stop $CHF"
+    say "run $HB_R of this ESX host$( [ "$HB_F" = "$CHF" ] || say " ($HB_F)") $(ended_text "$HB_S") and crontab lines of its case(s) are still on the hosts ($(open_case_name "$HB_D" "$HB_F")): their jobs may still start. Remove them first: sh $D/tcrun stop $HB_F"
     return 0
   done
   return 0
@@ -2245,10 +2271,11 @@ queue_wait() {      # wait until the runners of this ESX host that were alive wh
                     # 1 = this run does not start (stop request, or one of them did not end as done)
   STEP=queued
   log "queued: run(s)$QWAIT still work for this ESX host. This run starts when they have ended as done"
-  for QW_R in $QWAIT; do
-    QW_E=$(run_end "$QW_R" "$CH")
-    setstate queued "waiting for run $QW_R of this ESX host to end${QW_E:+ (about $(tstr "$QW_E"), 1 min after its last job start)}"
-    while alive "$D/runs/$QW_R/$CHF.pid" && [ ! -f "$STOPF" ]; do
+  for QW_I in $QWAIT; do
+    QW_R=$(it_rid "$QW_I"); QW_F=$(it_f "$QW_I")
+    QW_E=$(run_end "$QW_R" "$(chtoken "$QW_F")")
+    setstate queued "waiting for run $QW_R of this ESX host$( [ "$QW_F" = "$CHF" ] || say " ($QW_F)") to end${QW_E:+ (about $(tstr "$QW_E"), 1 min after its last job start)}"
+    while alive "$D/runs/$QW_R/$QW_F.pid" && [ ! -f "$STOPF" ]; do
       sleep 5
     done
     if [ -f "$STOPF" ]; then                      # looked at first: a stop request often ends both runners at once
@@ -2256,7 +2283,7 @@ queue_wait() {      # wait until the runners of this ESX host that were alive wh
       stopped "while this run was queued behind run $QW_R. Nothing of this run was started."
       return 1
     fi
-    QW_S=$(state_of "$D/runs/$QW_R" "$CHF")
+    QW_S=$(state_of "$D/runs/$QW_R" "$QW_F")
     if [ "$QW_S" != done ]; then
       R_DONE=1
       pause "run $QW_R of this ESX host $(ended_text "$QW_S"), not as done. Nothing of this run was started. Look at that run (sh $D/tcrun status), then generate again in tcgen."
@@ -2268,13 +2295,17 @@ queue_wait() {      # wait until the runners of this ESX host that were alive wh
 }
 
 # ---------------------------------------------------------------- start, status, stop, key
-running_for() {     # print the RUNID of a run that is still running for this ESX host
-  for RF in "$D"/runs/*/"$1".pid; do
-    [ -f "$RF" ] || continue
-    if alive "$RF"; then
-      basename "$(dirname "$RF")"
-      return 0
-    fi
+running_for() {     # print the RUNID of a run that is still running for this ESX host ($CH, $CHF): "<run id>", or
+                    # "<run id>/noesx" for a run of tcgen 2.20 and earlier that works for the BM servers (rel_files)
+  for RF_X in $(rel_files); do
+    for RF in "$D"/runs/*/"$RF_X".pid; do
+      [ -f "$RF" ] || continue
+      if alive "$RF"; then
+        RF=$(basename "$(dirname "$RF")")
+        if [ "$RF_X" = "$CHF" ]; then say "$RF"; else say "$RF/$RF_X"; fi
+        return 0
+      fi
+    done
   done
   return 1
 }
@@ -2590,7 +2621,7 @@ cmd_stop() {        # stop [esx]: end every run of this jump VM (with an ESX hos
                     # from the hosts, the monitoring that has started is stopped with its stop commands, and the run is
                     # removed from tcrun status. A run stays in tcrun status only while crontab lines of it are on a host
                     # that could not be reached. The logs and records in the log folder stay
-  case "$1" in -?*|*[!A-Za-z0-9._-]*) say "tcrun stop: bad ESX host name: $1"; return 2 ;; esac
+  case "$1" in -?*|*[!A-Za-z0-9._+-]*) say "tcrun stop: bad ESX host name: $1"; return 2 ;; esac
   # first every runner gets the stop flag (the newest run first: a queued run ends before the run it waits for).
   # SP_LIVE notes "<run id>/<ESX host>/<pid>/<state>" of each of them: a runner may end before stop_chain gets to it
   SP_LIVE=
@@ -2598,7 +2629,7 @@ cmd_stop() {        # stop [esx]: end every run of this jump VM (with an ESX hos
     for SP_F in "$D/runs/$SP_RID"/*.pid; do
       alive "$SP_F" || continue
       SP_X=$(basename "$SP_F" .pid)
-      [ -z "$1" ] || [ "$1" = "$SP_X" ] || continue
+      [ -z "$1" ] || ch_match "$1" "$SP_X" || continue
       SP_LIVE="$SP_LIVE $SP_RID/$SP_X/$(cat "$SP_F" 2>/dev/null)/$(state_of "$D/runs/$SP_RID" "$SP_X")"
       : > "${SP_F%.pid}.stop"
     done
@@ -2623,7 +2654,7 @@ cmd_stop() {        # stop [esx]: end every run of this jump VM (with an ESX hos
     SP_GONE=0
     for CH in $(chains); do
       CHF=$(chfile "$CH")
-      [ -z "$1" ] || [ "$1" = "$CHF" ] || continue
+      [ -z "$1" ] || ch_match "$1" "$CHF" || continue
       if alive "$RD/$CHF.pid" || [ -s "$RD/$CHF.work/times" ] || [ -s "$RD/$CHF.work/monleft" ] || live_at_stop; then
         SP_K=$((SP_K + 1))
         if ! stop_chain; then
@@ -2806,17 +2837,20 @@ close_case() {      # close_case: remove the crontab lines of every case of the 
   [ $((CC_N + CC_BAD)) -gt 0 ] || return 1
   return 0
 }
-close_open() {      # close_open <run id> <closed by> [names]: remove the lines that an ended run left on the hosts of this
-                    # ESX host (names given: only the lines of the cases with one of these names).
+close_open() {      # close_open <run id> <closed by> [names] [chain file name]: remove the lines that an ended run left on the
+                    # hosts of this ESX host (names given: only the lines of the cases with one of these names). The chain
+                    # file name of that run is $CHF unless given (noesx: a run of tcgen 2.20 and earlier, see rel_files).
                     # Runs in a subshell with the plan of that run, so that nothing of the calling runner changes
   (
     CO_W=$W; CO_LOG=$LOG
+    [ -n "$4" ] && CHF=$4
     load_plan "$D/runs/$1/plan"
     W=$CO_W; LOG=$CO_LOG
+    CH=$(chtoken "$CHF")
     JOBS=
     CC_ONLY=$3
     EADDR=$(esxaddr "$CH")
-    if [ "$CH" != "-" ] && ! addr_ok "$EADDR"; then
+    if ! bmch "$CH" && ! addr_ok "$EADDR"; then
       log "WARN the plan of run $1 holds an ESX address that tcrun does not accept: its lines were not removed"
       exit 0
     fi
@@ -2840,15 +2874,16 @@ take_over() {       # take_over [names]: remove the lines that earlier runs of t
   if [ "$1" = names ]; then
     TO_N=
     for TO_S in $SEQS; do TO_N="$TO_N $(cname "$TO_S")"; done
-    for TO_R in $TAKE; do
-      close_open "$TO_R" "run $RUNID, which has a case with the same name" "$TO_N"
+    for TO_I in $TAKE; do
+      close_open "$(it_rid "$TO_I")" "run $RUNID, which has a case with the same name" "$TO_N" "$(it_f "$TO_I")"
     done
     return 0
   fi
-  for TO_R in $TAKE; do
-    [ -s "$D/runs/$TO_R/$CHF.work/times" ] || continue
-    log "run $TO_R left crontab lines of its case(s) on the hosts of this ESX host. Removing them now"
-    close_open "$TO_R" "run $RUNID"
+  for TO_I in $TAKE; do
+    TO_R=$(it_rid "$TO_I"); TO_F=$(it_f "$TO_I")
+    [ -s "$D/runs/$TO_R/$TO_F.work/times" ] || continue
+    log "run $TO_R$( [ "$TO_F" = "$CHF" ] || say " ($TO_F, made by an earlier tcgen)") left crontab lines of its case(s) on the hosts of this ESX host. Removing them now"
+    close_open "$TO_R" "run $RUNID" "" "$TO_F"
   done
   TAKE=
 }
@@ -2867,7 +2902,7 @@ stop_chain() {      # stop_chain: end the runner of run $RUNID for ESX host $CH 
   SC_S=$(state_of "$RD" "$CHF")
   CNAME=$(grep '^case=' "$ST" 2>/dev/null | cut -d= -f2-)
   STEP=$(grep '^step=' "$ST" 2>/dev/null | cut -d= -f2-)
-  if [ "$CH" != "-" ] && ! addr_ok "$EADDR"; then
+  if ! bmch "$CH" && ! addr_ok "$EADDR"; then
     say "== run $RUNID esx $CHF: bad ESX address in the plan. Not stopped: its crontab lines were not removed."
     return 1
   fi
@@ -3079,26 +3114,26 @@ check_body() {
   for CH in $(chains); do
     CHF=$(chfile "$CH"); EADDR=$(esxaddr "$CH")
     say ""
-    say "== ESX host $CHF"
+    if bmch "$CH"; then say "== BM server $CHF"; else say "== ESX host $CHF"; fi
     # other runs of this ESX host: a run that still works here (this run is queued behind it), a case left open
     CB_BLK=$(host_block)
     [ -n "$CB_BLK" ] && ck_bad "esx $CHF: block S would not start this run. $CB_BLK"
-    CB_BUSY=$(running_for "$CHF")
+    CB_BUSY=$(running_for); CB_BF=$(it_f "$CB_BUSY"); CB_BUSY=$(it_rid "$CB_BUSY")
     CB_END=
     if [ -n "$CB_BUSY" ]; then
-      CB_END=$(run_end "$CB_BUSY" "$CH")
-      ck_ok "esx $CHF: run $CB_BUSY still works for this ESX host${CB_END:+ until about $(tstr "$CB_END") (1 min after its last job start)}. Block S puts this run in the queue: its lines are registered when that run has ended as done. This check does not log in to the VMs of this ESX host (a job may run)"
-      say "       that run now: case $(grep '^case=' "$D/runs/$CB_BUSY/$CHF.state" 2>/dev/null | cut -d= -f2-), $(grep '^text=' "$D/runs/$CB_BUSY/$CHF.state" 2>/dev/null | cut -d= -f2-)"
+      CB_END=$(run_end "$CB_BUSY" "$(chtoken "$CB_BF")")
+      ck_ok "esx $CHF: run $CB_BUSY$( [ "$CB_BF" = "$CHF" ] || say " ($CB_BF)") still works for this ESX host${CB_END:+ until about $(tstr "$CB_END") (1 min after its last job start)}. Block S puts this run in the queue: its lines are registered when that run has ended as done. This check does not log in to the VMs of this ESX host (a job may run)"
+      say "       that run now: case $(grep '^case=' "$D/runs/$CB_BUSY/$CB_BF.state" 2>/dev/null | cut -d= -f2-), $(grep '^text=' "$D/runs/$CB_BUSY/$CB_BF.state" 2>/dev/null | cut -d= -f2-)"
     else
-      CB_BUSY=$(open_runs done | head -n 1)
+      CB_BUSY=$(open_runs done | head -n 1); CB_BF=$(it_f "$CB_BUSY"); CB_BUSY=$(it_rid "$CB_BUSY")
       if [ -n "$CB_BUSY" ] && [ -z "$CB_BLK" ]; then
-        ck_ok "esx $CHF: crontab lines of run $CB_BUSY are still on the hosts (case $(open_case_name "$D/runs/$CB_BUSY" "$CHF")). This run removes them $PREP min before its first job start. This check does not log in to the VMs of this ESX host (a job may run)"
+        ck_ok "esx $CHF: crontab lines of run $CB_BUSY$( [ "$CB_BF" = "$CHF" ] || say " ($CB_BF)") are still on the hosts (case $(open_case_name "$D/runs/$CB_BUSY" "$CB_BF")). This run removes them $PREP min before its first job start. This check does not log in to the VMs of this ESX host (a job may run)"
       elif [ -n "$CB_BLK" ]; then
-        CB_BUSY=$(open_runs | head -n 1)
+        CB_BUSY=$(it_rid "$(open_runs | head -n 1)")
       fi
     fi
     CB_ESX=0
-    if [ "$CH" != "-" ]; then
+    if ! bmch "$CH"; then
       for SEQ in $(cseqs "$CH"); do
         names_ok || continue                     # a case with names that tcrun does not accept is reported below, no login
         if has AH || has AV || has EMS || has EMX || has VM || has CAT; then CB_ESX=1; fi
@@ -3128,7 +3163,7 @@ check_body() {
           grep -q '^TCGEN-CRONFILE yes' "$W/eprobe.out" || ck_bad "esx $CHF: no root crontab file"
           ;;
       esac
-    elif [ "$CB_ESX" = 0 ] && [ "$CH" = "-" ]; then
+    elif [ "$CB_ESX" = 0 ] && bmch "$CH"; then
       say "  (cases without an ESX host: no ESX login. The power of their VMs is not handled: the VMs must be on)"
     elif [ "$CB_ESX" = 0 ]; then
       say "  (no VMs, no settings and no ESX monitoring in the cases of this host: no ESX login needed)"
@@ -3194,7 +3229,7 @@ check_body() {
           done
         fi
       fi
-      if [ "$CH" != "-" ] && has CAT; then
+      if ! bmch "$CH" && has CAT; then
         CB_CL=$(clines CAT | head -n 1)
         CB_CN=$(say "$CB_CL" | cut -d' ' -f1); CB_CW=$(say "$CB_CL" | cut -d' ' -f2)
         CB_CR=$(clines CATT | awk '{ printf "%s%s vm %s", (n++ ? ", " : ""), ($2 == 1 && $3 == 1 ? "PVM" : ($2 == 2 && $3 == 2 ? "SVM" : $2 "/" $3)), $1 }')
@@ -3207,7 +3242,7 @@ check_body() {
         fi
       fi
       CB_PW=0
-      if [ "$CH" != "-" ] && { [ -n "$VMS" ] || has AH || has AV; }; then
+      if ! bmch "$CH" && { [ -n "$VMS" ] || has AH || has AV; }; then
         if [ "$CB_UP" = 1 ]; then
           OFFVMS=$(grep "^OFF $SEQ " "$PLAN" | cut -d' ' -f3)
           mk_spec
@@ -3230,7 +3265,7 @@ check_body() {
           ck_bad "settings and VM power of case $CNAME not checked (no ESX login)"
         fi
       fi
-      if [ -n "$CB_OPS" ] && [ "$CH" != "-" ]; then      # the objects that the properties are written to
+      if [ -n "$CB_OPS" ] && ! bmch "$CH"; then      # the objects that the properties are written to
         for CB_VM in $VMS; do
           grep -qx "vm $CB_VM" "$W/done.ops" && continue
           say "vm $CB_VM" >> "$W/done.ops"

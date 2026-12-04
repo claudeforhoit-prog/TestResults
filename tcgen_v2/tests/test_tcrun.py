@@ -583,30 +583,30 @@ class FlowTests(TcrunBase):
 
     def test_job_without_monitoring_and_without_an_esx_host(self):
         """ESX 호스트를 적지 않은 케이스(모니터링 없음): ESX 호스트에 접속하지 않고, 실행을 시작하자마자 줄을 등록하고, 적은 시각에 잡을
-        시작한다. 로그와 결과 파일의 호스트 이름은 noesx 다."""
+        시작한다. 로그와 결과 파일의 호스트 이름은 서버 이름이다(v2.21. v2.20 까지는 noesx)."""
         e = self.e
         self.two_vms()
         res, plan = self.gen([case("solo", [vm("esx01ev02", "job_a")], esx="", seq_start="10:05")])
-        self.assertIn("CHAIN -\n", res["plan"])
+        self.assertIn("CHAIN esx01ev02\nBM esx01ev02\n", res["plan"])
         cron = e.start_cron()
-        rc, out = e.tcrun("run", plan, "-")
-        log = self.log("noesx")
+        rc, out = e.tcrun("run", plan, "esx01ev02")
+        log = self.log("esx01ev02")
         self.assertEqual(rc, 0, out + log)
         self.assertIn("registered: case solo, job start 2026-11-20 10:05, VMs: esx01ev02", log)
         self.assertNotIn("monitoring", log.split("==== case solo")[1], "모니터링이 없는 케이스의 등록 줄에는 모니터링 시각이 없음")
-        r = self.results("noesx")[0]
+        r = self.results("esx01ev02")[0]
         self.assertEqual((r["esx"], r["apply"], r["monitor_start"], r["job_start"], r["monitor_stop"], r["status"]),
-                         ("noesx", "none", "", "2026-11-20 10:05:00", "", "registered"))
+                         ("esx01ev02", "none", "", "2026-11-20 10:05:00", "", "registered"))
         self.assertEqual(self.fired(cron, "esx01ev02", "job.sh simA"), [epoch("2026-11-20 10:05:00")])
         self.assertEqual(len(cron.fired), 1)
         self.assertEqual(e.vm_crontab("esx01ev02"), ["05 10 20 11 * sh %s/job.sh simA 100 # tcgen solo esx01ev02" % e.bin])
         self.assertEqual(e.esx_calls("esx01"), [], "ESX 호스트를 적지 않은 케이스는 ESX 에 접속하지 않음")
         self.assertEqual([x for x in self.ssh_calls() if x.startswith("esx ")], [])
         self.assertEqual([(r["case"], r["esx"], r["vm"], r["job_start"], r["crontab"]) for r in e.jobs_rows(RID)],
-                         [("solo", "noesx", "esx01ev02", "2026-11-20 10:05", "registered")])
-        self.assertEqual(self.snap_files("noesx"), ["tcrun-%s-noesx-config-001-solo.csv" % RID], "구성 스냅샷은 Guest OS 설정만 남김")
-        self.assertEqual(e.state(RID, "noesx")["state"], "done")
-        self.assertEqual(self.report("noesx")[1][1][3], "esx01ev02", "리포트용 CSV 의 호스트 이름은 VM 행의 서버 이름(v2.16)")
+                         [("solo", "esx01ev02", "esx01ev02", "2026-11-20 10:05", "registered")])
+        self.assertEqual(self.snap_files("esx01ev02"), ["tcrun-%s-esx01ev02-config-001-solo.csv" % RID], "구성 스냅샷은 Guest OS 설정만 남김")
+        self.assertEqual(e.state(RID, "esx01ev02")["state"], "done")
+        self.assertEqual(self.report("esx01ev02")[1][1][3], "esx01ev02", "리포트용 CSV 의 호스트 이름은 VM 행의 서버 이름(v2.16)")
 
     def test_guest_shutdown_not_possible(self):
         """게스트 종료가 안 되는 VM(VMware Tools 없음)은 전원을 끄고 설정을 적용한다. 잡은 적은 시각에 시작한다."""
@@ -1909,6 +1909,159 @@ class StopAndStatusTests(TcrunBase):
         self.assert_gone(rid2)
 
 
+class BmChainTests(TcrunBase):
+    """BM 서버마다 진행 하나(v2.21. 사용자 요청 2026-12-04 "BM 테스트할때 BM 종료하려면 noesx 로해야되는거같은데 / BM
+    여러개면어떻게됨??", "BM 서버마다나눠야지"). 진행 이름과 파일 이름은 서버 이름이다. v2.20 까지의 진행 noesx 가 남긴 줄은 다음
+    BM 실행과 tcrun stop 이 지운다."""
+
+    def legacy(self, plan):
+        """plan 을 v2.20 이 쓴 형식으로 바꾼다: ESX 호스트가 없는 진행은 '-' 하나, BM 줄 없음."""
+        with open(plan, encoding="utf-8") as f:
+            text = f.read()
+        out, chain_done = [], False
+        for x in text.splitlines(True):
+            w = x.split(" ")
+            if x.startswith("BM ") or x.startswith("LIST "):
+                continue
+            if x.startswith("CHAIN "):
+                if not chain_done:
+                    out.append("CHAIN -\n")
+                    chain_done = True
+                continue
+            if w[0] == "CASE":
+                x = "CASE %s - %s" % (w[1], " ".join(w[3:]))
+            out.append(x)
+        with open(plan, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(out))
+
+    def set_ver(self, rid, ver):
+        p = os.path.join(self.e.tcgen, "runs", rid, "plan")
+        with open(p, encoding="utf-8") as f:
+            text = f.read()
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.replace("\nVER %s\n" % core.VERSION, "\nVER %s\n" % ver))
+
+    def test_each_bm_server_has_its_own_runner(self):
+        """두 BM 서버의 케이스: 진행이 서버마다 하나다. 같은 서버의 다음 실행은 대기한다. tcrun stop bm01 은 bm01 의 진행만 끝내고
+        bm02 의 진행과 줄은 그대로 둔다. 로그, 결과, 스냅샷, 등록 기록의 호스트 자리는 서버 이름이다."""
+        e = self.e
+        e.add_vm("bm01")
+        e.add_vm("bm02")
+        res, plan = self.gen([case("b1", [vm("bm01", "job_a", ["gmon"])], esx="", seq_start="10:10"),
+                              case("b2", [vm("bm02", "job_a")], esx="", seq_start="10:20"),
+                              case("b3", [vm("bm01", "job_a")], esx="", seq_start="10:30")])
+        self.assertIn("CHAIN bm01\nCHAIN bm02\nBM bm01\nBM bm02\n", res["plan"])
+        cron = e.start_cron()
+        rc, out = e.tcrun("start", plan)
+        self.assertIn("started: run %s esx bm01   log: %s/tcrun-%s-bm01.log" % (RID, e.log, RID), out)
+        self.assertIn("started: run %s esx bm02   log: %s/tcrun-%s-bm02.log" % (RID, e.log, RID), out)
+        e.wait_for(lambda: len(self.tc_lines("bm01")) == 4 and len(self.tc_lines("bm02")) == 1, seconds=120,
+                   what="bm01 의 줄 4개(b1 모니터링 시작, 잡, 모니터링 중지, b3 잡), bm02 의 줄 1개")
+        res2, plan2 = self.gen([case("b4", [vm("bm01", "job_a")], esx="", seq_start="10:50")], now=GEN + dt.timedelta(minutes=1))
+        rid2 = res2["run_id"]
+        rc, out = e.tcrun("start", plan2)
+        self.assertIn("queued:  run %s esx bm01   waiting for run %s of this ESX host to end" % (rid2, RID), out)
+        st = e.tcrun("status")[1]
+        for word in ("esx bm01  RUNNING", "esx bm02  RUNNING", "esx bm01  QUEUED", "  [next]   b3\n", "  [now]    b2\n", "  [next]   b4\n"):
+            self.assertIn(word, st)
+        self.assertNotIn("noesx", st)
+        rc, out = e.tcrun("stop", "bm01")
+        self.assertEqual(rc, 0, out)
+        for word in ("== run %s esx bm01: stopping" % RID, "== run %s esx bm01: stopping (state queued" % rid2,
+                     "crontab lines of case b1 removed (job start 2026-11-20 10:10)",
+                     "crontab lines of case b3 removed (job start 2026-11-20 10:30)"):
+            self.assertIn(word, out)
+        self.assertNotIn("bm02", out, "bm02 의 진행은 다루지 않음")
+        self.assertEqual(self.tc_lines("bm01"), [])
+        self.assertEqual(len(self.tc_lines("bm02")), 1)
+        self.assertEqual(e.state(RID, "bm02")["state"], "running")
+        with open(os.path.join(e.tcgen, "stopped_runs")) as f:
+            gone = f.read().split("\n")
+        self.assertIn("%s bm01" % RID, gone)
+        self.assertIn("%s bm01" % rid2, gone)
+        self.assertNotIn("%s bm02" % RID, gone)
+        st = e.tcrun("status")[1]
+        self.assertIn("esx bm02  RUNNING", st)
+        self.assertNotIn("esx bm01", st)
+        self.wait_state("done", seconds=300, chain="bm02")
+        self.assertEqual(self.fired(cron, "bm02", "job.sh"), [epoch("2026-11-20 10:20:00")])
+        self.assertEqual(self.fired(cron, "bm01", "job.sh"), [], "bm01 의 줄은 지움")
+        self.assertEqual(self.snap_files("bm02"), ["tcrun-%s-bm02-config-002-b2.csv" % RID])
+        self.assertEqual(self.results("bm02")[0]["esx"], "bm02")
+        self.assertIn(("b2", "bm02", "bm02", "2026-11-20 10:20", "registered"),
+                      [(r["case"], r["esx"], r["vm"], r["job_start"], r["crontab"]) for r in e.jobs_rows(RID)])
+        self.assertTrue(os.path.exists(os.path.join(e.log, "tcrun-%s-bm01.log" % RID)))
+
+    def test_stop_with_a_server_name_ends_a_chain_of_several_servers(self):
+        """서버가 여럿인 BM 케이스의 진행(bm01+bm02)은 tcrun stop 에 그 가운데 한 서버 이름을 줘도 끝난다."""
+        e = self.e
+        e.add_vm("bm01")
+        e.add_vm("bm02")
+        res, plan = self.gen([case("m1", [vm("bm01", "job_a"), vm("bm02", "job_a")], esx="", seq_start="10:10")])
+        self.assertIn("CHAIN bm01+bm02\nBM bm01+bm02\n", res["plan"])
+        e.start_cron()
+        rc, out = e.tcrun("start", plan)
+        self.assertIn("started: run %s esx bm01+bm02" % RID, out)
+        e.wait_for(lambda: len(self.tc_lines("bm01")) == 1 and len(self.tc_lines("bm02")) == 1, seconds=120, what="줄 등록")
+        rc, out = e.tcrun("stop", "bm02")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("== run %s esx bm01+bm02: stopping" % RID, out)
+        self.assertEqual((self.tc_lines("bm01"), self.tc_lines("bm02")), ([], []))
+        self.assert_gone(chain="bm01+bm02")
+
+    def test_lines_of_a_noesx_run_of_tcgen_2_20_are_removed_by_the_next_bm_run(self):
+        """v2.20 까지의 판으로 시작한 진행 noesx(진행 이름 '-')가 남긴 줄을 v2.21 의 BM 서버 진행이 첫 잡 시작 전에 지우고 모니터링을
+        중지한다. 그 뒤 tcrun stop 이 두 실행을 status 에서 지운다."""
+        e = self.e
+        e.add_vm("bm01")
+        e.add_vm("bm02")
+        res, plan = self.gen([case("old1", [vm("bm01", "job_a", ["gmon"])], esx="", seq_start="10:04"),
+                              case("old2", [vm("bm02", "job_a")], esx="", seq_start="10:10")])
+        self.legacy(plan)
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "-")
+        self.assertEqual(rc, 0, out + self.log("noesx"))
+        self.assertEqual((len(self.tc_lines("bm01")), len(self.tc_lines("bm02"))), (2, 1), "끝난 실행의 줄이 남음")
+        self.set_ver(RID, "2.20")
+        res2, plan2 = self.gen([case("new1", [vm("bm01", "job_a")], esx="", seq_start="10:26")], now=GEN + dt.timedelta(minutes=12))
+        rid2 = res2["run_id"]
+        rc, out = e.tcrun("run", plan2, "bm01")
+        self.assertEqual(rc, 0, out + self.log("bm01", rid2))
+        self.assert_order(self.log("bm01", rid2), [
+            "run(s) %s/noesx left crontab lines on the hosts of this ESX host" % RID,
+            "run %s (noesx, made by an earlier tcgen) left crontab lines of its case(s) on the hosts of this ESX host. Removing them now" % RID,
+            "the crontab lines of 2 case(s) of run %s are removed" % RID])
+        self.assertEqual(len(self.tc_lines("bm01")), 1)
+        self.assertEqual(self.tc_lines("bm01")[0].split(" # ")[1], "tcgen new1 bm01")
+        self.assertEqual(self.tc_lines("bm02"), [], "v2.20 실행의 줄을 다음 BM 실행이 지움")
+        self.assertEqual(self.mon_words("bm01"), [["start", "g"], ["stop", "g"]], "v2.20 실행의 모니터링도 중지")
+        rc, out = e.tcrun("stop")
+        self.assertIn("== run %s esx noesx: ended as done, no crontab lines on the hosts. Removed from tcrun status." % RID, out)
+        self.assertIn("crontab lines of case new1 removed (job start 2026-11-20 10:26)", out)
+        self.assert_gone(chain="noesx")
+        self.assert_gone(rid2, chain="bm01")
+
+    def test_stop_removes_the_lines_of_a_noesx_run_of_tcgen_2_20(self):
+        """v2.20 의 진행 noesx 가 남긴 줄: tcrun stop bm01 은 다루지 않고(이름이 다름), tcrun stop 과 tcrun stop noesx 가 지운다."""
+        e = self.e
+        e.add_vm("bm01")
+        e.add_vm("bm02")
+        res, plan = self.gen([case("old1", [vm("bm01", "job_a")], esx="", seq_start="10:04"),
+                              case("old2", [vm("bm02", "job_a")], esx="", seq_start="10:10")])
+        self.legacy(plan)
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "-")
+        self.assertEqual(rc, 0, out + self.log("noesx"))
+        self.set_ver(RID, "2.20")
+        rc, out = e.tcrun("stop", "bm01")
+        self.assertIn("nothing to stop for bm01", out)
+        self.assertEqual((len(self.tc_lines("bm01")), len(self.tc_lines("bm02"))), (1, 1))
+        rc, out = e.tcrun("stop", "noesx")
+        self.assertIn("== run %s esx noesx: ended as done. Removing the crontab lines that it left on the hosts" % RID, out)
+        self.assertEqual((self.tc_lines("bm01"), self.tc_lines("bm02")), ([], []))
+        self.assert_gone(chain="noesx")
+
+
 class QueueTests(TcrunBase):
     """같은 ESX 호스트의 실행은 한 번에 하나만 진행한다. 진행 중에 시작한 실행은 대기했다가 앞 실행이 done 으로 끝나면 스스로 시작한다."""
 
@@ -2273,7 +2426,7 @@ class CheckTests(TcrunBase):
                      "[ok] vm esx01ev01 (esx01ev01): ssh login works, clock", "tcgen lines in crontab: 0",
                      "== ESX host esx02", "[PROBLEM] esx esx02 (esx02): ssh key login failed (exit 255: root@esx02: Permission denied",
                      "sh %s/tcrun key" % e.tcgen, "[PROBLEM] settings and VM power of case n2 not checked (no ESX login)",
-                     "== ESX host noesx", "(cases without an ESX host: no ESX login. The power of their VMs is not handled",
+                     "== BM server lost01", "(cases without an ESX host: no ESX login. The power of their VMs is not handled",
                      "[PROBLEM] vm lost01 (lost01): ssh login failed (exit 255: ssh: connect to host lost01 port 22: Connection refused)",
                      "CHECK RESULT: 3 problem(s). Fix them before block S.",
                      "saved: %s/tcrun-%s-check.log" % (e.log, RID)):
@@ -2650,8 +2803,10 @@ class SlowRegistrationTests(TcrunBase):
                          "CAT 를 쓰지 않는 실행도 CAT 상태를 읽어 남긴다(사용자 요청 2026-11-23)")
         self.assertEqual(t[("VM 기본 정보", "기준 시각 (ESX 호스트 조회)")], [rows[1][2]] * 2)
         self.assertEqual((t[("VM 기본 정보", "power state")], t[("VM 기본 정보", "cpu")], t[("VM 기본 정보", "memory (GB)")],
-                          t[("VM 기본 정보", "cores per socket / sockets")], t[("VM 기본 정보", "latency sensitivity")]),
-                         (["on", "on"], ["8", "8"], ["16", "16"], ["1 / 8", "1 / 8"], ["(없음)", "(없음)"]))
+                          t[("VM 기본 정보", "cores per socket")], t[("VM 기본 정보", "sockets")], t[("VM 기본 정보", "latency sensitivity")]),
+                         (["on", "on"], ["8", "8"], ["16", "16"], ["1", "1"], ["8", "8"], ["(없음)", "(없음)"]))
+        self.assertNotIn(("VM 기본 정보", "cores per socket / sockets"), t,
+                         "v2.21: 엑셀이 '1 / 8' 을 날짜로 바꿔 두 행으로 나눔(사용자 요청 2026-12-04)")
         self.assertEqual((t[("vm advanced config", "sched.mem.pin")], t[("vm advanced config", "sched.mem.lpage.enable1GPage")]),
                          (["(없음)", "(없음)"], ["(없음)", "(없음)"]))
         self.assertEqual((t[("CPU affinity", "sched.cpu.affinity")], t[("CPU affinity", "numa.nodeAffinity")]), (["all", "all"], ["0", "0"]))
@@ -2790,15 +2945,15 @@ class SlowRegistrationTests(TcrunBase):
         c1 = case("b1", [vm("bm01", "job_a")], esx="", seq_start="10:14")
         res, plan = self.gen([c1], seq_snap_lead_min=6, seq_guest_cmd=e.gpush_cmd())
         e.start_cron()
-        rc, out = e.tcrun("run", plan, "-", timeout=900)
-        log = self.log("noesx")
+        rc, out = e.tcrun("run", plan, "bm01", timeout=900)
+        log = self.log("bm01")
         self.assertEqual(rc, 0, log)
         self.assertEqual(e.gpush_runs("bm01"), 1)
         self.assert_order(log, ["registered: case b1", "config snapshot: command on vm bm01: ok (",
                                 "command at the snapshot ok on 1 VM(s))", "snapshot command, case b1: ok on bm01. Output: "])
-        self.assertTrue(os.path.exists(os.path.join(e.log, "tcrun-%s-noesx-snapcmd-001-b1-bm01.out" % RID)))
+        self.assertTrue(os.path.exists(os.path.join(e.log, "tcrun-%s-bm01-snapcmd-001-b1-bm01.out" % RID)))
         st = e.tcrun("status")[1]
-        self.assertIn("esx noesx  DONE", st)
+        self.assertIn("esx bm01  DONE", st)
         self.assertIn("  [done]   b1\n", st)
         self.assertIn("| snapshot ok | snapshot command ok: bm01", st)
 
@@ -2829,25 +2984,25 @@ class SlowRegistrationTests(TcrunBase):
         c1 = case("n1", [vm("vm-a", "job_a"), vm("vm-b", "job_a")], esx="", seq_start="10:08")
         res, plan = self.gen([c1])
         cron = e.start_cron()
-        p = e.tcrun_bg("run", plan, "-")
-        self.wait_log("registration: 1 of 1", chain="noesx")
+        p = e.tcrun_bg("run", plan, "vm-a+vm-b")
+        self.wait_log("registration: 1 of 1", chain="vm-a+vm-b")
         with open(os.path.join(e.vm_dir("vm-b"), "ssh_fail"), "w") as f:
             f.write("1")                        # vm-b 의 다음 접속(스냅샷) 한 번만 실패한다
-        self.assertEqual(p.wait(timeout=300), 0, self.log("noesx"))
-        log = self.log("noesx")
+        self.assertEqual(p.wait(timeout=300), 0, self.log("vm-a+vm-b"))
+        log = self.log("vm-a+vm-b")
         self.assert_order(log, ["registered: case n1, job start 2026-11-20 10:08, VMs: vm-a vm-b",
                                 "config snapshot (before the job of this case): ", "(VM settings of 0 VM(s), guest OS settings of 1 VM(s))",
                                 "WARN config snapshot of case n1 is not complete: guest OS settings of vm-b not read (ssh exit 255: "
                                 "ssh: connect to host vm-b port 22: Connection timed out); The case goes on.",
                                 "==== case n1 done. job start 2026-11-20 10:08:00"])
-        raw, rows, t = self.snap("001", "n1", chain="noesx")
+        raw, rows, t = self.snap("001", "n1", chain="vm-a+vm-b")
         self.assertEqual(rows[0], ["구분", "항목", "vm-a", "vm-b"])
         self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "서버 기본 정보", "Guest OS"], "ESX 호스트가 없으면 VM 설정 구간이 없음")
         self.assertEqual((t[("서버 기본 정보", "CPU Model")], t[("서버 기본 정보", "CPU Cores (total)")],
                           t[("서버 기본 정보", "CPU Clock Speed (MHz)")]), (["Intel(R) Xeon(R) 6748P", "(없음)"], ["8", "(없음)"],
                                                                          ["2700", "(없음)"]), "BM 서버는 서버 안에서 읽은 CPU")
         self.assertEqual(t[("Guest OS", "THP enabled")], ["madvise", "(없음)"])
-        self.assertEqual(self.results("noesx")[0]["status"], "registered")
+        self.assertEqual(self.results("vm-a+vm-b")[0]["status"], "registered")
         for name in ("vm-a", "vm-b"):
             self.assertEqual(self.fired(cron, name, "job.sh"), [epoch("2026-11-20 10:08:00")], name)
 
@@ -3065,7 +3220,7 @@ class OpsTests(TcrunBase):
         e.add_vm("bm01")
         res2, plan2 = self.gen([case("b1", [vm("bm01", "job_a")], esx="", seq_start="10:40")], now=GEN + dt.timedelta(minutes=20),
                                **self.ops_settings())
-        rc, out = e.tcrun("run", plan2, "-", timeout=600)
+        rc, out = e.tcrun("run", plan2, "bm01", timeout=600)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.ops.calls, [], "ESX 호스트가 없는 케이스: VM 설정을 읽지 않으므로 기록하지 않는다")
 

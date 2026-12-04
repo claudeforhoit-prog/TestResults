@@ -453,10 +453,10 @@ class ApplyTests(unittest.TestCase):
             return [(i, cfg[(n, g, i)]) for n, g, i in order if n == name and g == group]
 
         self.assertEqual(items("esx01ev01", "basic"),
-                         [("power state", "on"), ("cpu", "8"), ("cores per socket / sockets", "1 / 8"), ("memory (GB)", "16"),
+                         [("power state", "on"), ("cpu", "8"), ("cores per socket", "1"), ("sockets", "8"), ("memory (GB)", "16"),
                           ("memory reservation", ""), ("cpu shares", ""), ("mem shares", ""), ("latency sensitivity", "")])
         self.assertEqual(items("esx01ev02", "basic"),
-                         [("power state", "off"), ("cpu", "16"), ("cores per socket / sockets", "8 / 2"), ("memory (GB)", "24.5"),
+                         [("power state", "off"), ("cpu", "16"), ("cores per socket", "8"), ("sockets", "2"), ("memory (GB)", "24.5"),
                           ("memory reservation", "16384 MB"), ("cpu shares", "10000"), ("mem shares", "normal"),
                           ("latency sensitivity", "high")])
         adv = items("esx01ev02", "adv")
@@ -615,6 +615,25 @@ class CatApplyTests(unittest.TestCase):
         self.assertEqual(res, "snapshot 1 of 1 VM(s) read")
         self.assertEqual(self.cat_lines(lines, "TCGEN-CATVM"), ["esx01ev01 8 0/0x8"])
         self.assertEqual(len(self.cat_lines(lines, "TCGEN-CATHOST")), 1)
+
+
+class SnapRowTests(unittest.TestCase):
+    """VM 기본 정보의 cores per socket 과 sockets 는 두 행이다(v2.21, 사용자 요청 2026-12-04 "core per socket / socket 으로 하니까
+    날짜로 변환돼서 행을 분리해줘 Core per socket, socket 행으로"). 나누어떨어지지 않으면 sockets 는 ?."""
+
+    def rows(self, vmx):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tcgen_apply_rows", APPLY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return [(i, v) for g, i, v in mod.snap_vm("v1", [x.encode() for x in vmx], "on", []) if g == "basic"][1:4]
+
+    def test_two_rows(self):
+        self.assertEqual(self.rows(['numvcpus = "16"', 'cpuid.coresPerSocket = "8"']),
+                         [("cpu", "16"), ("cores per socket", "8"), ("sockets", "2")])
+        self.assertEqual(self.rows(['numvcpus = "6"', 'cpuid.coresPerSocket = "4"']),
+                         [("cpu", "6"), ("cores per socket", "4"), ("sockets", "?")])
+        self.assertEqual(self.rows([]), [("cpu", "1"), ("cores per socket", "1"), ("sockets", "1")])
 
 
 if __name__ == "__main__":

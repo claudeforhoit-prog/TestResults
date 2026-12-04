@@ -40,7 +40,7 @@ import shutil
 import sys
 import time
 
-VERSION = "2.20"
+VERSION = "2.21"
 KST_TO_UTC = dt.timedelta(hours=9)
 CHUNK = 100            # 붙여넣는 글 한 줄에 담는 명령 조각 길이(문자 수)
 NONE_JOB = "(없음)"
@@ -1221,7 +1221,7 @@ def seq_stop_view(cases, mon_cmds, settings, now=None, record_rows=None):
     latest = latest_records(record_rows or [], True)
 
     def chain_of(c):
-        return (c.get("esx") or "").strip() or "-"
+        return seq_chain(c)
 
     def has_job(c):
         return any(_has_job(v) for v in (c.get("vms") or []))
@@ -2106,6 +2106,30 @@ def report_host(c):
     return esx if esx else ";".join(report_vms(c))
 
 
+BM_JOIN = "+"           # 서버가 여럿인 BM 케이스의 진행 이름: 서버 이름을 표의 순서로 + 로 잇는다(v2.21)
+LEGACY_BM_CHAIN = "noesx"  # v2.20 까지 ESX 호스트가 없는 케이스를 모두 묶은 진행의 파일 이름. 서버 이름으로 쓸 수 없다
+
+
+def bm_servers(c):
+    """ESX 호스트 칸이 빈 케이스(BM 서버)의 서버: 잡, 모니터링, 설정, 전원 끔이 있는 VM 행의 이름(표의 순서, 중복 없음).
+    build_seq 가 그 케이스의 VM 으로 쓰는 행과 같다."""
+    out = []
+    for v in c.get("vms") or []:
+        n = (v.get("name") or "").strip()
+        if n and n not in out and (_has_job(v) or v.get("monitors") or v.get("profiles") or (v.get("power") or "on") == "off"):
+            out.append(n)
+    return out
+
+
+def seq_chain(c):
+    """케이스의 진행(점프 VM 의 tcrun 하나) 이름(v2.21. 사용자 요청 2026-12-04 "BM 서버마다나눠야지"). ESX 호스트가 있으면 그 이름,
+    없으면(BM 서버) 서버 이름. 서버가 여럿인 BM 케이스는 서버 이름을 표의 순서로 + 로 이은 이름이다. 서버가 없으면 '-'."""
+    esx = (c.get("esx") or "").strip()
+    if esx:
+        return esx
+    return BM_JOIN.join(bm_servers(c)) or "-"
+
+
 def vm_roles(c):
     """케이스의 VM 역할 {VM 이름: MAIN, SUB, BM}. 리포트에 넣는 VM(잡이나 모니터링이 있는 VM)만 정한다.
     ESX 호스트 칸이 빈 케이스(BM 서버)는 전부 BM. 역할 칸에서 MAIN 으로 지정한 VM 이 있으면 그 VM = MAIN, 나머지 = SUB.
@@ -2712,11 +2736,11 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
         name = names[i]
         if not NAME_RE.match(name):
             errors.append("%s: 케이스 이름은 영문, 숫자, . _ - 만 사용 ('%s')" % (row, name))
-            bad_chains.add((c.get("esx") or "").strip() or "-")
+            bad_chains.add(seq_chain(c))
             continue
         if names.count(name) > 1:
             errors.append("%s: 케이스 이름 '%s' 이(가) 다른 행(적용 체크한 행 포함)과 같음. 이름을 고칠 것" % (row, name))
-            bad_chains.add((c.get("esx") or "").strip() or "-")
+            bad_chains.add(seq_chain(c))
             continue
         label = "%s %s" % (row, name)
         esx_host = (c.get("esx") or "").strip()
@@ -2761,7 +2785,11 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
             max_wait = int(td.total_seconds() // 60) if td else 0
         except ValueError:
             errors.append("%s: 최대 대기는 시간:분 으로 입력 (예: 12:00, 비우면 제한 없음): '%s'" % (label, c.get("max_wait")))
-        chain = esx_host or "-"
+        # 진행(v2.21): ESX 호스트, 없으면 BM 서버마다 하나(사용자 요청 2026-12-04 "BM 서버마다나눠야지"). 서버가 여럿이면 + 로 이은 이름
+        chain = seq_chain(c)
+        if not esx_host and LEGACY_BM_CHAIN in bm_servers(c):
+            errors.append("%s: BM 서버 이름 '%s' 은(는) 쓸 수 없음(이전 판의 점프 VM 파일 이름과 같음). VM 이름 칸을 고칠 것"
+                          % (label, LEGACY_BM_CHAIN))
         # 시작 시각(v2.12): 잡이 있는 케이스는 반드시 있어야 한다. 적은 시각 그대로 등록하고 바꾸지 않는다(사용자 결정 2026-11-18).
         # 잡이 없는 케이스(설정과 VM 전원만)는 적었으면 그 시각에 적용하고, 비웠으면 다음 잡 케이스의 설정 적용 때 함께 한다
         ts = tstarts[i]
@@ -2869,12 +2897,15 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
                 vm["pat"] = _bre(marker(name, vname)) + "$"
             pc["vms"].append(vm)
             if vname:
-                other = vm_chain.setdefault(vname, chain)
-                if other != chain:
+                other = vm_chain.setdefault(vname, (chain, esx_host))
+                if other[0] != chain and not other[1] and not esx_host:
+                    errors.append("%s: BM 서버 '%s' 가 서버 구성이 다른 BM 케이스(%s, %s)에 모두 있음. 진행은 서로 기다리지 않아 "
+                                  "같은 서버를 동시에 쓰게 됨. 서버가 같은 케이스는 VM 행의 서버를 같게 할 것" % (
+                                      label, vname, other[0], chain))
+                elif other[0] != chain:
                     errors.append("%s: VM '%s' 가 ESX 호스트가 다른 케이스(%s, %s)에 모두 있음. ESX 호스트별 진행은 서로 기다리지 않아 "
                                   "같은 VM 을 동시에 쓰게 됨. ESX 호스트 칸을 확인할 것" % (
-                                      label, vname, "ESX 호스트 없음" if other == "-" else other,
-                                      "ESX 호스트 없음" if chain == "-" else chain))
+                                      label, vname, other[1] or "ESX 호스트 없음", esx_host or "ESX 호스트 없음"))
         for mname in esx_mons:
             got = monitor(mname, esx_host, True, "케이스 행 (ESX 모니터링)")
             if got:
@@ -2891,14 +2922,14 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
             # 미적용(빈 칸, v2.18): [CAT 호스트 정보] 에 그 호스트의 원복값이 있으면 tcrun 이 호스트의 CAT 상태를 확인하고, 적용돼 있으면
             # 원복값과 예약 해제로 되돌린다(사용자 결정 2026-12-01 "미적용일 때 먼저 적용 조건확인하고 적용돼있으면 미적용으로 예약값 까지
             # 돌려야지"). 원복값이 없으면 되돌리지 않고, 구성 스냅샷이 그때의 상태를 기록한다(적용돼 있으면 WARN)
-            if chain != "-" and info.get("w") and info.get("default"):
+            if esx_host and info.get("w") and info.get("default"):
                 cat_used.append(label)
                 tag = info.get("vm") or (0, 0)
                 pc["cat"] = {"name": CAT_DEFAULT, "w": info["w"], "masks": dict(enumerate(info["default"])), "tags": [],
                              "retags": [((1, 1), tag), ((2, 2), tag)], "code": 0}
         else:
             cat_used.append(label)
-            if chain == "-":
+            if not esx_host:
                 errors.append("%s: ESX 호스트 칸이 빈 케이스(BM 서버)는 CAT 를 쓸 수 없음. CAT 칸을 비울 것(미적용)" % label)
             else:
                 prof, why = cat_profile(cat_v)
@@ -2918,7 +2949,7 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
                         warnings.append("%s: CAT 역할(PVM, SVM)을 정한 VM 이 없음. 마스크만 바뀜" % label)
                     pc["cat"] = {"name": prof["name"], "w": prof["w"], "masks": prof["masks"], "tags": tags, "retags": [],
                                  "code": prof["code"]}
-            if chain != "-" and (info.get("cpu") or "").upper().startswith("AMD"):
+            if esx_host and (info.get("cpu") or "").upper().startswith("AMD"):
                 warnings.append("%s: %s 는 AMD CPU([CAT 호스트 정보]). ESXi 8.0 U3 의 AMD 호스트에는 CAT 설정 항목이 없었음. "
                                 "적용이 안 될 수 있음" % (label, esx_host))
         if len(errors) == before:
@@ -2945,6 +2976,12 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
                       "중지 명령이 다음 케이스의 모니터링 시작 뒤에 실행됨" % (stop_lead, common["lead"]))
     if cat_used:
         errors += cat_host_errors
+    # BM 서버의 진행 이름은 점프 VM 의 파일 이름과 tcrun stop 의 이름이다. ESX 호스트 이름과 같으면 두 진행의 파일이 섞인다(v2.21)
+    esx_names = set(pc["esx"] for pc in plan if pc["esx"])
+    for ch in sorted(set(pc["chain"] for pc in plan if not pc["esx"])):
+        same = [x for x in ch.split(BM_JOIN) if x in esx_names]
+        if same:
+            errors.append("BM 서버 '%s' 이(가) 다른 케이스의 ESX 호스트 이름과 같음. VM 이름 칸이나 ESX 호스트 칸을 고칠 것" % same[0])
     by_chain, no_stop = {}, []
     for pc in plan:
         by_chain.setdefault(pc["chain"], []).append(pc)
@@ -2957,7 +2994,7 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
         for k, pc in enumerate(pcs):
             label = "%d번째 케이스 %s" % (pc["index"] + 1, pc["name"])
             has_job = any(vm["job"] for vm in pc["vms"])
-            pc["seg"] = 1 if k == 0 else (0 if (chain == "-" or sig(pc) == sig(pcs[k - 1])) else 1)
+            pc["seg"] = 1 if k == 0 else (0 if (not pc["esx"] or sig(pc) == sig(pcs[k - 1])) else 1)
             nxt = next((q for q in pcs[k + 1:] if any(vm["job"] for vm in q["vms"])), None)       # 뒤에 오는 첫 잡 케이스
             prev = next((q for q in reversed(pcs[:k]) if any(vm["job"] for vm in q["vms"])), None)
             if not has_job:
@@ -3042,8 +3079,11 @@ def confirm_lines(plan, common, run_id):
     body, n, uses_var = [], 0, False
     for ch in chains:
         mine = [pc for pc in plan if pc["chain"] == ch]
-        body.append("---- %s: %d case%s" % (("ESX host " + ch) if ch != "-" else "no ESX host", len(mine),
+        bm = not mine[0]["esx"]
+        body.append("---- %s: %d case%s" % (("ESX host " + ch) if not bm else "no ESX host", len(mine),
                                             "" if len(mine) == 1 else "s"))
+        if bm:          # BM 서버의 진행(v2.21): tcrun status 와 tcrun stop 이 쓰는 이름
+            body.append("     BM server %s: tcrun status shows it as esx %s, tcrun stop %s ends only these cases" % (ch, ch, ch))
         for pc in mine:
             n += 1
             has_job = any(vm["job"] for vm in pc["vms"])
@@ -3103,6 +3143,9 @@ def plan_text(plan, common, run_id, now):
             chains.append(pc["chain"])
     out += ["ADDR %s %s" % (h, common["addr"][h]) for h in chains if h in common["addr"]]
     out += ["CHAIN " + h for h in chains]
+    # BM 서버의 진행(v2.21): 진행 이름은 서버 이름이고 ESX 호스트가 없다. tcrun 은 이 줄로 ESX 호스트가 없는 진행을 안다
+    # (v2.20 까지는 진행 이름 '-'). 줄을 더하기만 하므로 형식 번호는 2 그대로다(DEVELOPER.md 5절)
+    out += ["BM " + h for h in chains if not next(pc for pc in plan if pc["chain"] == h)["esx"]]
     out.append("RPTH " + _csv_line(REPORT_HEADER))
     out += ["CFGL %s %s" % kv for kv in SNAPSHOT_LABELS]
     if common.get("gcmd"):              # 구성 스냅샷 때 케이스의 켜져 있는 VM 마다 실행할 명령
@@ -3193,8 +3236,9 @@ def plan_view(plan, common, run_id):
     for ch in chains:
         mine = [pc for pc in plan if pc["chain"] == ch]
         out.append("")
-        if ch == "-":
-            out.append("[ESX 호스트 없음] 케이스 %d개. VM 전원과 설정은 다루지 않는다. VM(또는 BM 서버)이 켜져 있어야 한다." % len(mine))
+        if not mine[0]["esx"]:
+            out.append("[BM 서버 %s] 케이스 %d개. ESX 호스트 없음. VM 전원과 설정은 다루지 않는다. 서버가 켜져 있어야 한다. "
+                       "진행 이름 %s (tcrun status, tcrun stop %s)" % (ch, len(mine), ch, ch))
         else:
             via = common["addr"].get(ch)
             out.append("[ESX 호스트 %s]%s 케이스 %d개" % (ch, (" 접속 주소 %s," % via) if via else "", len(mine)))
@@ -3207,7 +3251,7 @@ def plan_view(plan, common, run_id):
             else:
                 head = "%d. %s   잡 없음. 설정과 VM 전원만 맞춘다" % (n, pc["name"])
             out.append(head)
-            if ch != "-":
+            if pc["esx"]:
                 when = (pc["start_at"] - dt.timedelta(minutes=prep)) if (jobs and pc.get("start_at")) else pc.get("applyat")
                 at = when.strftime("%m-%d %H:%M") if when else "?"
                 if pc["seg"] == 1 and n == 1:
@@ -3731,7 +3775,7 @@ def generate_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, write=
     for pc in plan:
         first = pc["chain"] not in seen
         seen.add(pc["chain"])
-        if pc["chain"] == "-" or pc["seg"] != 1:
+        if not pc["esx"] or pc["seg"] != 1:
             continue
         has_job = any(vm["job"] for vm in pc["vms"])
         when = (pc["start_at"] - dt.timedelta(minutes=sets.get("PREP_LEAD_MIN", 30))) if (has_job and pc.get("start_at")) \

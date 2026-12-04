@@ -75,7 +75,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.20"
+VERSION = "2.21"
 VMFS_ROOT = os.environ.get("TCGEN_VMFS_ROOT", "/vmfs/volumes")
 TMP = os.environ.get("TCGEN_TMP", "/tmp/tcgen")
 POLL = float(os.environ.get("TCGEN_POLL_SEC", "5"))
@@ -720,7 +720,9 @@ def snap_vm(name, lines, state, keys):
     cpu = snap_number(values_of(lines, "numvcpus")) or 1            # no numvcpus line: 1 vCPU
     cps = snap_number(values_of(lines, "cpuid.coresPerSocket")) or 1
     rows.append(("basic", "cpu", str(cpu)))
-    rows.append(("basic", "cores per socket / sockets", "%d / %s" % (cps, (cpu // cps) if cpu % cps == 0 else "?")))
+    # two rows (2.21, user request 2026-12-04): Excel read the value "8 / 2" of one row "cores per socket / sockets" as a date
+    rows.append(("basic", "cores per socket", str(cps)))
+    rows.append(("basic", "sockets", str(cpu // cps) if cpu % cps == 0 else "?"))
     mem = snap_number(values_of(lines, "memSize"))
     if mem is None:
         rows.append(("basic", "memory (GB)", one("memSize")))

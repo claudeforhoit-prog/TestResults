@@ -3791,7 +3791,8 @@ class App(object):
         t.insert("end", "생성 %s.  테스트 기록 CSV 에 %d행 추가: %s\n" % (core.fmt_dt(res["gen_time"]), res["record_rows"],
                                                                  res["record"]), "ok")
         t.insert("end", "로그: %s\n" % res["log"], "ok")
-        hosts = ["ESX 호스트 없음" if h == "-" else h for h in res["chains"]]
+        bm = set(pc["chain"] for pc in res["cases"] if not pc["esx"])
+        hosts = [("BM 서버 " + h) if h in bm else h for h in res["chains"]]
         t.insert("end", "실행 ID %s. 케이스 %d개, 선택 창에서 뺀 케이스 %d개. ESX 호스트: %s\n"
                  % (res["run_id"], len(res["cases"]), res.get("skipped", 0), ", ".join(hosts)))
         t.insert("end", "S 블록을 붙여넣은 뒤 crontab 등록 결과: 점프 VM 의 %s/tcrun-%s-jobs.csv\n" % (res["jump_log_dir"], res["run_id"]))
