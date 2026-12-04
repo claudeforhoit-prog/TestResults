@@ -1,4 +1,4 @@
-# 테스트 실행 명령 생성기 (tcgen) v2.21
+# 테스트 실행 명령 생성기 (tcgen) v2.22
 
 > 이 생성기를 고치거나 AI 로 다시 만들 때는 `DEVELOPER.md`(구조, 설계 규칙, plan 형식, 시험)를 먼저 읽는다.
 
@@ -29,7 +29,14 @@ v2 는 v1.4 와 따로 설치하고 따로 실행한다. 프로그램 이름, �
 - 잡은 탭 4 에 적은 시작 시각에 시작한다. 진행 스크립트는 시작 시각을 변경하지 않는다.
 - 진행 스크립트는 잡이 끝났는지 확인하지 않는다. 다음 케이스의 시작 시각은 앞 케이스의 잡이 끝나는 때를 보고 사용자가 정한다.
 
-## 2. v2.12 부터 v2.21 까지 달라진 것
+## 2. v2.12 부터 v2.22 까지 달라진 것
+
+v2.22 는 구성 스냅샷이 읽는 키를 늘렸다. 점프 VM 파일이 바뀌었으므로 A 블록을 다시 붙여넣는다.
+
+- `vm advanced config` 구간에 탭 3 의 모든 VM 프로파일의 vmx 키가 들어간다(2026-12-04 사용자 요청 "vm advanced config 에 halt 설정도 추가해줘", "haltkey 는 테스트실해명령기에서넣는 값 전부 체크"). 케이스에서 쓰지 않는 프로파일의 키도 들어간다. v2.21 까지는 config_snapshot 의 12개 키와 이번 실행의 케이스가 쓴 프로파일의 키만 들어갔다. VM 기본 정보와 CPU affinity 구간에 나오는 키는 그 구간에만 있다. vmx 에 없는 키는 `(없음)` 이다(8.3절).
+- `서버 Advanced config` 구간을 더했다(2026-12-04 사용자 요청 "명령생성기에 설정프로파일 의 호스트 대상 에 있는 설정도 읽고 ops 에전송하는 키로 추가하도록해줘"). 탭 3 의 모든 ESX 프로파일의 호스트 옵션을 구성 스냅샷 때마다 ESX 호스트에서 읽는다. 값은 VM 열마다 같다. v2.21 까지는 `Operations 주소` 를 적었을 때 케이스가 쓴 호스트 옵션만 읽었다(8.3절).
+- `Operations 주소` 를 적었으면 위의 VM 키와 호스트 옵션을 모두 VCF Operations 에 기록한다(`Custom Configuration|VM|<키>`, `Custom Configuration|Host|<구역.옵션>`, 7.4절).
+- plan 에 `SNAPK`(vmx 키), `SNAPH`(호스트 옵션) 줄이 생겼다. ESX 호스트가 있는 진행이 있을 때만 들어간다.
 
 v2.21 은 두 가지를 바꿨다. 점프 VM 파일이 바뀌었으므로 A 블록을 다시 붙여넣는다.
 
@@ -763,8 +770,8 @@ stop finished: tcrun status shows no run now. The logs and records stay in the l
 
 | 기록하는 값 | Operations 의 객체 | 속성 이름 |
 | :-- | :-- | :-- |
-| VM 설정: 구성 스냅샷 csv 의 `vm advanced config` 구간. config_snapshot 이 기록하던 11개 키와, 이번 실행의 설정 프로파일이 다루는 vmx 키 | 이름이 VM 이름과 같은 VirtualMachine 객체 | `Custom Configuration\|VM\|<키>` |
-| 케이스의 호스트 옵션(케이스 행의 설정 프로파일에 적은 옵션). 값은 구성 스냅샷 때 ESX 호스트에서 읽은 값이다 | 이름이 ESX 호스트 이름과 같은 HostSystem 객체. 없으면 `<ESX 호스트>.<도메인>`, `ESX 접속 주소` 의 주소로 찾는다 | `Custom Configuration\|Host\|<구역.옵션>` |
+| VM 설정: 구성 스냅샷 csv 의 `vm advanced config` 구간. config_snapshot 이 기록하던 11개 키와, 탭 3 의 모든 VM 프로파일이 다루는 vmx 키(v2.22. 케이스에서 쓰지 않는 프로파일 포함) | 이름이 VM 이름과 같은 VirtualMachine 객체 | `Custom Configuration\|VM\|<키>` |
+| 호스트 옵션: 구성 스냅샷 csv 의 `서버 Advanced config` 구간. 탭 3 의 모든 ESX 프로파일이 다루는 옵션(v2.22. v2.21 까지는 케이스 행의 설정 프로파일에 적은 옵션만). 값은 구성 스냅샷 때 ESX 호스트에서 읽은 값이다 | 이름이 ESX 호스트 이름과 같은 HostSystem 객체. 없으면 `<ESX 호스트>.<도메인>`, `ESX 접속 주소` 의 주소로 찾는다 | `Custom Configuration\|Host\|<구역.옵션>` |
 | CAT 상태: 구성 스냅샷이 읽은 L3 way 수, LLC instance, closID 0, 1, 2 마스크, VM 의 rmID/closID (v2.17) | HostSystem 객체 | `Custom Configuration\|CAT\|<이름>`: `Profile`, `Topology`, `LLC Instances`, `Masks`, `Tagging`, `Verify`, `Applied At`, `L3 Ways`. set_cat_qos 가 쓰고 New-ConfigSnapshot 이 읽는 이름이다 |
 | VM 마다 CAT 역할과 번호 | VirtualMachine 객체 | `Custom Configuration\|CAT\|Role`, `Tagged vCPUs`, `L3 Ways`, `Profile` |
 | 이 실행이 적용한 CAT 프로파일 | HostSystem 객체 | 지표 `Custom Metrics\|Config\|Cat_Profile_Code`. set_cat_qos 와 같은 계산이다(P*100+S, h 는 0.1*H 를, e 는 0.2*E 를 더함, 미적용은 0) |
@@ -772,12 +779,12 @@ stop finished: tcrun status shows no run now. The logs and records stay in the l
 - Guest OS 설정은 여기서 기록하지 않는다. `스냅샷 때 VM 에서 실행할 명령` 의 guest_config_push 가 게스트와 BM 서버 안에서 기록한다(`Custom Configuration|Guest|*`).
 - CAT 의 `Profile`, `Applied At`, `Verify` 와 지표 `Cat_Profile_Code` 는 이 실행이 CAT 를 적용했을 때만 쓴다. 적용하지 않은 실행은 지금 상태(`LLC Instances`, `Masks`, `Tagging`, `L3 Ways`)만 쓴다. set_cat_qos 로 적용한 기록의 `Profile` 과 `Applied At` 을 덮지 않기 위해서다.
 - `Applied At` 은 set_cat_qos 와 같은 `년-월-일 시:분:초 KST` 형식이다. New-ConfigSnapshot 은 호스트나 VM 이 이 시각 뒤에 다시 켜졌으면 CAT 가 사라진 것으로 적는다.
-- `sched.mem.pin` 은 설정 프로파일이 그 키를 다룰 때만 기록한다. CPU affinity 키는 기록하지 않는다. vmx 에 없는 키의 값은 `(없음)` 이다.
+- `sched.mem.pin` 은 탭 3 의 VM 프로파일 가운데 그 키를 다루는 것이 있을 때만 기록한다(v2.21 까지는 이번 실행의 케이스가 쓴 프로파일). CPU affinity 키는 기록하지 않는다. vmx 에 없는 키의 값은 `(없음)` 이다.
 - 호출은 guest_config_push 와 같다: 토큰 발급(`/suite-api/api/auth/token/acquire`), 객체 조회(`/api/resources`), 속성 기록(`/api/resources/<id>/properties`). 케이스마다 한 번 로그인한다.
 - 점프 VM 에 `curl`, `openssl`(1.1.1 이상), 그리고 `python3` 나 `jq` 가 있어야 하고, 점프 VM 에서 Operations 로 HTTPS 접속이 돼야 한다. 인증서는 확인하지 않는다(guest_config_push 의 기본과 같다. `settings.json` 의 `ops_verify_tls` 를 `true` 로 하면 확인한다).
 - 결과는 스냅샷 csv 의 `operations write` 행(VM 마다 `ok: N properties`, `not written (...)`, `failed (...)`)과 진행 로그의 `config snapshot: VCF Operations: ...` 줄에 남는다. 기록하지 못해도 케이스는 진행하고 로그에 WARN 이 남는다.
 - ESX 호스트가 없는 케이스(BM 서버)는 VM 설정이 없으므로 여기서 기록하지 않는다.
-- 호스트 옵션을 스냅샷 때 읽지 못하면 그 옵션은 기록하지 않고 로그에 WARN 을 남긴다(`N of M host option(s) of the case not read ...`).
+- 호스트 옵션을 스냅샷 때 읽지 못하면 그 옵션은 기록하지 않는다. 케이스 행의 설정 프로파일에 적은 옵션이면 로그에 WARN 을 남긴다(`N of M host option(s) of the case not read ...`). 케이스가 쓰지 않는 프로파일의 옵션(그 호스트에 없는 옵션 등)은 WARN 없이 csv 에 `not read` 로 적는다.
 - 암호: PC 의 `settings.json` 에는 암호화한 글과 키가 저장된다. P 블록과 S 블록에 든 plan, 점프 VM 의 `runs/<실행 ID>/plan`(본인만 읽기)에도 같은 두 값이 들어간다. 암호 자체와 토큰은 로그에 남지 않고, 점프 VM 에서 명령줄 인자로 넘기지 않는다(본인만 읽는 임시 파일로 넘기고 바로 지운다). 블록을 다른 사람에게 넘기지 않는다(10절).
 
 ### 7.5 모니터링
@@ -928,7 +935,8 @@ tail -f ~/tcgen_log/tcrun-<실행 ID>-<ESX 호스트>.log        # 로그를 계
 | 남기는 때 | 등록한 케이스마다 잡 시작 10분 전(설정 영역의 `구성 스냅샷 N분 전`) |
 | 대상 | 그 케이스의 VM (이름이 있는 VM 행 전부) |
 | 서버 기본 정보 (v2.20) | CPU Model, CPU Cores (total), CPU Clock Speed (MHz). ESX 케이스는 ESX 호스트에서 읽는다(`esxcli hardware cpu list` 의 Brand, Core Speed, `esxcli hardware cpu global get` 의 CPU Cores). BM 서버 케이스는 그 서버 안에서 읽는다(`/proc/cpuinfo` 의 model name 과 물리 코어 수, `base_frequency`, 없으면 지금의 `cpu MHz`). 같은 값이 VM 열마다 들어간다. Clock Speed 는 Turbo 로 실제 동작하는 주파수가 아니다. 항목 이름은 New-ConfigSnapshot v1.2 와 같다 |
-| VM 설정 | ESX 호스트에서 각 VM 의 vmx 파일을 읽는다. VM 기본 정보(power state, cpu, cores per socket, sockets, memory, memory reservation, cpu shares, mem shares, latency sensitivity), vm advanced config(config_snapshot 의 12개 키와 이번 실행의 설정 프로파일이 다루는 vmx 키), CPU affinity |
+| 서버 Advanced config (v2.22) | 탭 3 의 모든 ESX 프로파일이 다루는 호스트 옵션(케이스에서 쓰지 않는 프로파일 포함). ESX 호스트에서 읽고(`esxcli system settings advanced list -o`), 항목 이름은 `구역.옵션`(예: `Cpu.HTWholeCoreThreshold`, New-ConfigSnapshot 과 같은 형식)이다. 같은 값이 VM 열마다 들어간다. 호스트에서 읽지 못한 옵션은 `not read` 다. BM 서버 케이스에는 없다 |
+| VM 설정 | ESX 호스트에서 각 VM 의 vmx 파일을 읽는다. VM 기본 정보(power state, cpu, cores per socket, sockets, memory, memory reservation, cpu shares, mem shares, latency sensitivity), vm advanced config(config_snapshot 의 12개 키와 탭 3 의 모든 VM 프로파일이 다루는 vmx 키. v2.21 까지는 이번 실행의 케이스가 쓴 프로파일의 키만), CPU affinity. 프로파일의 키 가운데 VM 기본 정보와 CPU affinity 에 나오는 키(numvcpus, sched.cpu.latencySensitivity, sched.cpu.affinity, sched.vcpuN.affinity 등)는 그 구간에만 적는다 |
 | Guest OS 설정 | 켜져 있는 VM 마다 한 번 접속해 읽는다: THP enabled, THP defrag, khugepaged scan_sleep_millisecs, khugepaged pages_to_scan, kernel.numa_balancing, hugepages 2MB nr_hugepages, hugepages 1GB nr_hugepages, default_hugepagesz (cmdline), kernel |
 | 배치 | config_snapshot 의 VM 표와 같다. 열은 구분, 항목, VM 이름. 구간의 첫 행은 값을 읽은 시각이다. vmx 에 없는 키와 읽지 못한 값은 `(없음)` 으로 적는다 |
 | CAT | ESX 호스트에서 읽는다. profile(이 실행이 적용한 CAT), L3 ways, LLC instances, closID 0, 1, 2 mask(첫 LLC instance. instance 끼리 값이 다르면 instance 마다), check(이 실행이 마지막으로 적용한 CAT 와 같은지. `PASS` 또는 `FAIL: <이유>`), role, rmID/closID of the vCPUs, L3 ways of the VM |
@@ -1097,6 +1105,7 @@ Windows 에서는 셸이 필요한 시험을 건너뛴다. 전체 시험은 tcsh
 | 점프 VM 의 `setsid`, `base64 --decode`, `gzip`, `sha256sum` | util-linux, coreutils | A 블록의 `OK` 두 줄, S 블록의 `started:` |
 | 구성 스냅샷의 VM 설정 | vmx 파일에 `numvcpus`, `memSize`, `sched.*`, `numa.*`, `monitor*` 키가 `키 = "값"` 줄로 적혀 있다(설정 적용이 고치는 파일과 같다). vSphere 가 기본값인 항목은 vmx 에 적지 않는다 | 첫 케이스의 구성 스냅샷 파일을 vCenter 의 VM 설정, config_snapshot 의 VM 표와 비교 |
 | 구성 스냅샷의 Guest OS 설정 | 게스트의 일반 계정이 `/sys/kernel/mm/transparent_hugepage/*`, `/sys/kernel/mm/hugepages/*/nr_hugepages`, `/proc/sys/kernel/numa_balancing`, `/proc/cmdline` 을 읽을 수 있다. 점프 VM 에 `awk` 가 있다 | 구성 스냅샷 파일의 Guest OS 구간을 게스트에서 `guest_config_push.sh --dry-run` 으로 본 값과 비교. 진행 로그에 `WARN config snapshot` 이 없는지 |
+| 구성 스냅샷의 호스트 옵션 (v2.22) | 탭 3 의 ESX 프로파일 옵션을 스냅샷마다 `esxcli system settings advanced list -o` 로 하나씩 읽는다. 옵션 수만큼 esxcli 를 실행해도 스냅샷이 180초 안에 끝난다 | 구성 스냅샷 파일의 `서버 Advanced config` 구간 값을 ESX 호스트에서 같은 명령으로 본 값과 비교. 진행 로그의 `config snapshot (` 줄 시각과 잡 시작 시각의 차이 |
 | 스냅샷 때 VM 에서 실행할 명령 | 게스트(BM 서버 포함)의 그 경로에 guest_config_push 가 있고, BM 서버에는 1.1 이상의 판과 `--target auto` 또는 `--target bm` 이 필요하고, 접속 계정이 실행할 수 있고, 게스트에서 Operations 로 접속이 된다. 스크립트의 마지막 출력 줄이 결과를 알린다(`[OPS] ... recorded` 또는 `[ERROR] ...`) | P 블록의 `the file of the command at the config snapshot is there` 줄, 첫 케이스의 진행 로그 `config snapshot: command on vm ...: ok` 줄, Operations 의 VM 객체 속성 `Custom Configuration|Guest|Collected At` 의 시각 |
 | 설정 변경에 걸리는 시간 | VM 종료, 설정 적용, VM 전원 ON(1GB page backing, ssh 로그인)이 30분(`설정 적용 N분 전`) 안에 끝난다. 메모리가 큰 VM 여러 대는 더 걸릴 수 있다 | 진행 로그의 `ssh login works, ready N s` 줄과 `registered:` 줄의 시각. 등록되지 않았으면 jobs.csv 의 `not registered` |
 | 터미널을 닫은 뒤의 진행 | `setsid` 로 시작한 진행은 터미널을 닫아도 계속된다. 점프 VM 이 로그아웃할 때 사용자 프로세스를 모두 끝내게 설정돼 있으면(systemd-logind 의 `KillUserProcesses=yes`) 끝난다 | S 블록을 붙여넣고 터미널을 닫은 뒤 다시 접속해 `sh ~/.tcgen/tcrun status` |
@@ -1170,6 +1179,7 @@ v2 가 적용한 ESX 호스트 옵션과 vmx 의 키는 v1.4 로 돌아가도 �
 | v2.19 | 창과 tcgen2.exe 의 아이콘(`icon/tcgen2.ico`, 성능 리포트 생성기와 구분) |
 | v2.20 | 구성 스냅샷의 `서버 기본 정보` 구간(CPU Model, CPU Cores (total), CPU Clock Speed (MHz)) |
 | v2.21 | BM 서버마다 진행 하나(진행 이름 = 서버 이름, `tcrun stop <서버>`). plan 에 `BM` 줄. 구성 스냅샷의 `cores per socket` 과 `sockets` 를 두 행으로 나눔(2026-12-04 사용자 요청) |
+| v2.22 | 구성 스냅샷이 탭 3 의 모든 VM 프로파일의 vmx 키(`vm advanced config`)와 모든 ESX 프로파일의 호스트 옵션(`서버 Advanced config`, 새 구간)을 읽고 Operations 에 기록. plan 에 `SNAPK`, `SNAPH` 줄(2026-12-04 사용자 요청) |
 
 ## 16. 개발 자료
 

@@ -40,7 +40,7 @@ import shutil
 import sys
 import time
 
-VERSION = "2.21"
+VERSION = "2.22"
 KST_TO_UTC = dt.timedelta(hours=9)
 CHUNK = 100            # 붙여넣는 글 한 줄에 담는 명령 조각 길이(문자 수)
 NONE_JOB = "(없음)"
@@ -2700,8 +2700,9 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
             errors.append("%s: 500자를 넘음 (%d자). 긴 명령은 스크립트 파일로 만들어 그 경로를 적을 것" % (glabel, len(gcmd)))
     ops, ops_errors = ops_settings(settings)
     errors += ops_errors
+    snapk, snaph = snapshot_keys(profiles)
     common = {"sets": sets, "logdir": logdir, "addr": addr, "user": user, "lead": lead, "jdir": jdir, "gcmd": gcmd, "ops": ops,
-              "stop_lead": stop_lead}
+              "stop_lead": stop_lead, "snapk": snapk, "snaph": snaph}
     if errors:
         return plan, errors, warnings, common
     run_by = {r["name"].strip(): r for r in run_cmds if (r.get("name") or "").strip()}
@@ -3054,9 +3055,41 @@ def build_seq(cases, run_cmds, mon_cmds, profiles, settings, now=None, record_ro
 
 # 구성 스냅샷(config snapshot) csv 의 머리글과 구분 이름. tcrun 은 ASCII 글자만 쓰므로 한글이 든 글은 plan 의 CFGL 줄로 넘긴다.
 # 열과 구분 이름은 config_snapshot 의 VM 표와 같게 둔다(구분, 항목, VM 이름 열).
-SNAPSHOT_LABELS = [("h1", "구분"), ("h2", "항목"), ("time", "수집 시각"), ("host", "서버 기본 정보"), ("basic", "VM 기본 정보"), ("adv", "vm advanced config"),
+SNAPSHOT_LABELS = [("h1", "구분"), ("h2", "항목"), ("time", "수집 시각"), ("host", "서버 기본 정보"), ("hadv", "서버 Advanced config"),
+                   ("basic", "VM 기본 정보"), ("adv", "vm advanced config"),
                    ("cat", "CAT"), ("guest", "Guest OS"), ("aff", "CPU affinity"), ("ref_esx", "기준 시각 (ESX 호스트 조회)"),
                    ("ref_guest", "기준 시각 (게스트 조회)"), ("none", "(없음)")]
+
+
+# 구성 스냅샷이 읽는 키(v2.22, 0절 D49, D50). VM 기본 정보와 CPU affinity 구간에 나오는 키는 vm advanced config 에 넣지 않는다
+# (tcgen_apply.py 의 SNAP_BASIC_KEYS, SNAP_AFF_FIXED, SNAP_AFF_RE 와 같은 목록)
+SNAP_SKIP_KEYS = ("numvcpus", "cpuid.corespersocket", "memsize", "sched.mem.min", "sched.cpu.shares", "sched.mem.shares",
+                  "sched.cpu.latencysensitivity", "sched.cpu.affinity", "numa.nodeaffinity")
+SNAP_AFF_RE = re.compile(r"^sched\.(vcpu|node)\d+\.affinity$", re.I)
+
+
+def snapshot_keys(profiles):
+    """탭 3 의 모든 설정 프로파일(케이스에서 쓰지 않는 프로파일 포함)에서 구성 스냅샷이 읽을 키를 모은다(v2.22).
+    반환: (VM 대상 프로파일의 vmx 키 목록, ESX 대상 프로파일의 /구역/옵션 목록). 적힌 순서이고 대소문자를 무시해 한 번씩.
+    VM 기본 정보와 CPU affinity 구간의 키는 뺀다. 형식이 틀린 줄은 건너뛴다(쓰는 프로파일의 오류는 build_seq 가 알린다).
+    사용자 요청 2026-12-04 "haltkey 는 테스트실해명령기에서넣는 값 전부 체크", "명령생성기에 설정프로파일 의 호스트 대상 에 있는
+    설정도 읽고 ops 에전송하는 키로 추가하도록해줘"."""
+    vkeys, hopts, seen_v, seen_h = [], [], set(), set()
+    for p in profiles or []:
+        if not (p.get("name") or "").strip():
+            continue
+        esx = (p.get("target") or "").strip().upper().startswith("ESX")
+        items, _ = parse_profile_text(p.get("text") or "", "ESX" if esx else "VM")
+        for key, _v in items:
+            low = key.lower()
+            if esx:
+                if low not in seen_h:
+                    seen_h.add(low)
+                    hopts.append(key)
+            elif low not in SNAP_SKIP_KEYS and not SNAP_AFF_RE.match(low) and low not in seen_v:
+                seen_v.add(low)
+                vkeys.append(key)
+    return vkeys, hopts
 
 
 def _list_cmd(text):
@@ -3148,6 +3181,12 @@ def plan_text(plan, common, run_id, now):
     out += ["BM " + h for h in chains if not next(pc for pc in plan if pc["chain"] == h)["esx"]]
     out.append("RPTH " + _csv_line(REPORT_HEADER))
     out += ["CFGL %s %s" % kv for kv in SNAPSHOT_LABELS]
+    if any(pc["esx"] for pc in plan):
+        # 구성 스냅샷이 ESX 호스트에서 읽을 키(v2.22, DEVELOPER.md 0절 D49, D50): 탭 3 의 모든 VM 프로파일의 vmx 키(vm advanced
+        # config 구간)와 모든 ESX 프로파일의 호스트 옵션(서버 Advanced config 구간, Operations 의 Custom Configuration|Host).
+        # 줄을 더하기만 하므로 형식 번호는 2 그대로다(DEVELOPER.md 5절)
+        out += ["SNAPK " + k for k in common.get("snapk") or []]
+        out += ["SNAPH " + k for k in common.get("snaph") or []]
     if common.get("gcmd"):              # 구성 스냅샷 때 케이스의 켜져 있는 VM 마다 실행할 명령
         out.append("GCMD " + common["gcmd"])
     out += ["LIST " + x for x in confirm_lines(plan, common, run_id)]      # S 블록의 확인 목록(tcrun 이 등록 전에 보이고 묻는다)

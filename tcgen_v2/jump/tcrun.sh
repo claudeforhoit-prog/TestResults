@@ -1,5 +1,5 @@
 #!/bin/sh
-# tcrun 2.21 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
+# tcrun 2.22 - tcgen sequence runner. Runs on the jump VM (POSIX sh). tcgen block A installs it in the jump VM work folder
 # (setting of tcgen, ~/.tcgen when empty). tcrun uses the folder it is in as its work folder (D below).
 #
 #   sh <work folder>/tcrun check <plan>       read-only checks: ESX key login, tools, VMs, settings and power, VM login, clocks
@@ -37,13 +37,14 @@
 #   - cases that need no change are registered as soon as tcrun reaches them (the first ones right after block S).
 #   - the CAT of a case (Intel RDT L3 cache allocation, CAT lines of the plan) is set after its settings and VM power
 #     (see "CAT" below). No VM is powered off for CAT.
-#   - SNAP_LEAD_MIN before the job start of every case: config snapshot (one login per VM, read only).
+#   - SNAP_LEAD_MIN before the job start of every case: config snapshot (one login per VM, read only). On the ESX host it
+#     reads the vmx keys of every VM profile and the host options of every ESX profile of tcgen (SNAPK, SNAPH lines).
 # The jobs are not looked for: tcrun does not log in to a VM while its job runs. The runner of an ESX host ends 1 min
 # after the last job start. The crontab lines stay on the hosts until the next run of that ESX host registers its
 # first lines, or until "tcrun stop".
 # Record of the registration: <log folder>/tcrun-<run id>-jobs.csv (case, esx, vm, job_start, crontab).
 
-TCRUN_VERSION=2.21
+TCRUN_VERSION=2.22
 case "$0" in        # the work folder is the folder of this file
   */tcrun) D=$(cd "${0%/tcrun}" 2>/dev/null && pwd) ;;
   tcrun) D=$(pwd) ;;
@@ -543,9 +544,10 @@ wait_until() {      # wait_until <epoch of this machine> [nostop]: 1 = the stop 
 # ---------------------------------------------------------------- VCF Operations (optional)
 # When the plan has OPS lines, tcrun writes at the config snapshot of every case:
 #   - the VM settings that the snapshot read on the ESX host (the rows "vm advanced config": the keys of config_snapshot
-#     without sched.mem.pin, and the vmx keys of the settings profiles of this run) as properties
+#     without sched.mem.pin, and the vmx keys of every VM profile of tcgen: SNAPK lines, tcgen 2.22) as properties
 #     "Custom Configuration|VM|<key>" of the VirtualMachine object that has the name of the VM
-#   - the host options of the case (AH lines) as "Custom Configuration|Host|<Section.Option>" of the HostSystem object
+#   - the host options of every ESX profile of tcgen (SNAPH lines, tcgen 2.22) and of the case (AH lines) as
+#     "Custom Configuration|Host|<Section.Option>" of the HostSystem object
 #     that has the name of the ESX host (or <name>.<domain>, or the address of the plan)
 #   - the CAT state that the snapshot read as "Custom Configuration|CAT|<name>" of the HostSystem object and of the VMs
 #     (ops_cat), and the metric Cat_Profile_Code when this run set the CAT
@@ -713,14 +715,16 @@ ops_snapshot() {    # write the VM settings in $W/snap.rows and the host options
       printf '%s\tadv\toperations write\tfailed (%s)\n' "$OS_VM" "$(say "$OPS_WHY" | tr '\t' ' ' | cut -c1-80)" >> "$W/snap.rows"
     fi
   done
-  if has AH; then
-    # the host options of the case: the values that the ESX host has now (read by the snapshot, TCGEN-HOPT lines)
+  if [ -s "$W/snap.hosts" ]; then
+    # the host options of every ESX profile of tcgen and of the case (tcgen 2.22): the values that the ESX host has now
+    # (read by the snapshot, TCGEN-HOPT lines). A missing option of the case (AH) is a warning; one that only a profile
+    # that the case does not use has is a row "not read" of the csv
     grep '^TCGEN-HOPT ' "$W/snap.out" 2>/dev/null | cut -d' ' -f2- |
       awk '{ i = index($0, "|"); k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/^\//, "", k); gsub(/\//, ".", k); print k "\t" v }' > "$W/ops.props"
     OS_NH=$(clines AH | grep -c '[^ ]')
-    OS_NR=$(grep -c '[^ ]' "$W/ops.props")
+    OS_NR=$(clines AH | sed 's/=.*//' | while read -r OS_K; do grep -qiF "TCGEN-HOPT $OS_K|" "$W/snap.out" 2>/dev/null && say x; done | grep -c x)
     [ "$OS_NR" -lt "$OS_NH" ] && SN_W="$SN_W $((OS_NH - OS_NR)) of $OS_NH host option(s) of the case not read on esx $CHF and not written to VCF Operations;"
-    if [ "$OS_NR" -gt 0 ]; then
+    if [ -s "$W/ops.props" ]; then
       OS_ID=$(ops_find HostSystem "$CH")
       if [ -z "$OS_ID" ] && [ "$EADDR" != "$CH" ]; then OS_ID=$(ops_find HostSystem "$EADDR"); fi
       if [ -z "$OS_ID" ]; then
@@ -1134,10 +1138,15 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
   # the command at the snapshot is not started later than 2 min before the job start
   SN_DL=$((AT / 60 * 60 - 120))
   if ! bmch "$CH"; then          # VM settings: read on the ESX host
+    # the host options of every ESX profile of tcgen (SNAPH, tcgen 2.22) and those of this case (AH): rows "server advanced
+    # config" of the csv (the same value in the column of every VM) and Custom Configuration|Host of VCF Operations
+    { grep '^SNAPH ' "$PLAN" | cut -d' ' -f2-; clines AH | sed 's/=.*//'; } | awk 'NF && !s[tolower($0)]++' > "$W/snap.hosts"
     {
       for SN_VM in $VMS; do say "vm $SN_VM"; done
-      grep '^AV [0-9]* ' "$PLAN" | cut -d' ' -f4- | sed 's/=.*//' | sort -u | sed 's/^/key /'
-      if ops_on; then clines AH | sed 's/=.*//' | sed 's/^/host /'; fi      # read for VCF Operations (ops_snapshot)
+      # the vmx keys of every VM profile of tcgen (SNAPK, tcgen 2.22) and those of this plan (AV): rows "vm advanced config"
+      { grep '^SNAPK ' "$PLAN" | cut -d' ' -f2-; grep '^AV [0-9]* ' "$PLAN" | cut -d' ' -f4- | sed 's/=.*//'; } |
+        awk 'NF && !s[tolower($0)]++' | sed 's/^/key /'
+      sed 's/^/host /' "$W/snap.hosts"
       say "cat"                          # the CAT state (L3 ways, masks, rmID/closID of the vCPUs of the VMs)
     } > "$W/snap.spec"
     MA_SPEC=$W/snap.spec
@@ -1149,6 +1158,13 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
       grep '^TCGEN-CFG ' "$W/snap.out" | cut -d' ' -f2- |
         awk -F'|' '{ v = $4; for (i = 5; i <= NF; i++) v = v "|" $i; print $1 "\t" $2 "\t" $3 "\t" v }' >> "$W/snap.rows"
       SN_V=$(grep -c '^TCGEN-CFG [^|]*|basic|cpu|' "$W/snap.out")
+      # group hadv: one row per host option and VM (the value of the host; "not read" when the host did not give it)
+      grep '^TCGEN-HOPT ' "$W/snap.out" | cut -d' ' -f2- > "$W/snap.hopt"
+      awk -v vms="$(say $VMS)" -v hf="$W/snap.hopt" '
+        BEGIN { n = split(vms, vm, " ")
+                while ((getline l < hf) > 0) { i = index(l, "|"); if (i) val[tolower(substr(l, 1, i - 1))] = substr(l, i + 1) } }
+        NF { k = $0; v = (tolower(k) in val) ? val[tolower(k)] : "not read"; sub(/^\//, "", k); gsub(/\//, ".", k)
+             for (i = 1; i <= n; i++) print vm[i] "\thadv\t" k "\t" v }' "$W/snap.hosts" >> "$W/snap.rows"
       snap_cat_rows
       for SN_VM in $VMS; do
         grep -q "^TCGEN-CFG $(bre "$SN_VM")|basic|cpu|" "$W/snap.out" || SN_W="$SN_W VM settings of $SN_VM not read ($(grep "^vm $(bre "$SN_VM"): " "$W/snap.out" | head -n 1 | cut -c1-160));"
@@ -1209,10 +1225,10 @@ snapshot() {        # snapshot: write the config snapshot of the VMs of this cas
       -v ltime="$(cfgl time 'collected at')" -v lbasic="$(cfgl basic 'VM basic information')" -v ladv="$(cfgl adv 'vm advanced config')" \
       -v lguest="$(cfgl guest 'Guest OS')" -v laff="$(cfgl aff 'CPU affinity')" -v resx="$(cfgl ref_esx 'time of the values (ESX host)')" \
       -v rguest="$(cfgl ref_guest 'time of the values (guest)')" -v none="$(cfgl none '(none)')" -v lcat="$(cfgl cat 'CAT')" \
-      -v lhost="$(cfgl host 'server basic information')" -v bm="$( bmch "$CH" && say 1 || say 0)" '
+      -v lhost="$(cfgl host 'server basic information')" -v lhadv="$(cfgl hadv 'server advanced config')" -v bm="$( bmch "$CH" && say 1 || say 0)" '
       function q(s) { gsub(/"/, "\"\"", s); return "\"" s "\"" }
-      BEGIN { n = split(vms, vm, " "); ng = split("host basic adv cat guest aff", g, " ")
-              lab["basic"] = lbasic; lab["adv"] = ladv; lab["guest"] = lguest; lab["aff"] = laff; lab["cat"] = lcat; lab["host"] = lhost }
+      BEGIN { n = split(vms, vm, " "); ng = split("host hadv basic adv cat guest aff", g, " ")
+              lab["hadv"] = lhadv; lab["basic"] = lbasic; lab["adv"] = ladv; lab["guest"] = lguest; lab["aff"] = laff; lab["cat"] = lcat; lab["host"] = lhost }
       NF >= 3 {
         if ($2 == "guest" && $3 == "Collected At") { gt[$1] = $4; next }
         k = $2 SUBSEP $3
@@ -3104,7 +3120,7 @@ check_body() {
   if ops_on; then
     if ops_login; then
       CB_OPS=1
-      ck_ok "VCF Operations $(ops_get HOST): login works (account $(ops_get USER)). At the config snapshot of every case the VM settings and the host options of the case are written as properties of the VM and host objects"
+      ck_ok "VCF Operations $(ops_get HOST): login works (account $(ops_get USER)). At the config snapshot of every case the VM settings and the host options of the settings profiles are written as properties of the VM and host objects"
     else
       ck_bad "VCF Operations: $OPS_WHY"
     fi

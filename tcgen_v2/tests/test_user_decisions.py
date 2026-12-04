@@ -282,5 +282,34 @@ class CatDecisions(unittest.TestCase):
         self.assertIn('ch_match "$1" "$CHF"', stop, "tcrun stop <서버 이름>")
 
 
+    def test_d49_every_vm_key_that_the_generator_can_set_is_in_the_snapshot(self):
+        """"vm advanced config 에 halt 설정도 추가해줘", "haltkey 는 테스트실해명령기에서넣는 값 전부 체크" (2026-12-04):
+        탭 3 의 모든 VM 프로파일의 키가 plan 의 SNAPK 줄로 들어가고(쓰지 않는 프로파일 포함), tcrun 이 스냅샷 spec 의 key 줄로 넘긴다.
+        csv 행과 Operations 기록은 test_tcrun 의 OpsTests 가 본다."""
+        prof = S.PROF + core.default_profiles()
+        res = S.gen([S.case("c1", vms=[S.vm("esx01ev01", "job_a")])], prof=prof)
+        keys = [x.split(" ", 1)[1] for x in lines(res, "SNAPK")]
+        for k in ("monitor_control.halt_in_monitor", "monitor.idleLoopSpinBeforeHalt", "monitor.idleLoopMinSpinUS",
+                  "monitor_control.disable_pause_loop_exiting", "vmx.buildType", "vpmc.enable"):
+            self.assertIn(k, keys)
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcrun.sh"), encoding="ascii") as f:
+            sh = f.read()
+        self.assertIn("grep '^SNAPK ' \"$PLAN\"", sh)
+
+    def test_d50_host_options_of_every_esx_profile_are_read_and_written(self):
+        """"명령생성기에 설정프로파일 의 호스트 대상 에 있는 설정도 읽고 ops 에전송하는 키로 추가하도록해줘" (2026-12-04):
+        탭 3 의 모든 ESX 프로파일의 옵션이 SNAPH 줄로 들어가고, tcrun 은 Operations 와 관계없이 읽어 csv 의 서버 Advanced config
+        구간에 남긴다. 읽는 시점과 Operations 기록은 test_tcrun 이 본다."""
+        res = S.gen([S.case("c1", vms=[S.vm("esx01ev01", "job_a")])], prof=S.PROF + core.default_profiles())
+        self.assertEqual(lines(res, "SNAPH"), ["SNAPH /Numa/LocalityWeightActionAffinity", "SNAPH /Cpu/HTWholeCoreThreshold"])
+        self.assertIn(("hadv", "서버 Advanced config"), core.SNAPSHOT_LABELS)
+        with open(os.path.join(os.path.dirname(HERE), "jump", "tcrun.sh"), encoding="ascii") as f:
+            sh = f.read()
+        snap = sh.split("\nsnapshot() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('sed \'s/^/host /\' "$W/snap.hosts"', snap)
+        self.assertNotIn("if ops_on; then clines AH", snap, "Operations 를 적지 않아도 읽음")
+        self.assertIn("host hadv basic adv cat guest aff", snap)
+
+
 if __name__ == "__main__":
     unittest.main()

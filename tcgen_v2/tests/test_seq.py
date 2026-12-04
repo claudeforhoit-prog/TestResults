@@ -608,7 +608,7 @@ class PlanTests(unittest.TestCase):
         t2 = int(time.mktime(dt.datetime(2026, 11, 16, 18, 0).timetuple()))
         tx = int(time.mktime(dt.datetime(2026, 11, 17, 4, 0).timetuple()))      # 잡 시작 16:00 + 최대 대기 12:00
         want = """TCGEN-PLAN 2
-VER 2.21
+VER 2.22
 RUNID 20261116-143000
 LOGDIR /data/log
 GEN 2026-11-16 14:30:00
@@ -628,6 +628,7 @@ CFGL h1 구분
 CFGL h2 항목
 CFGL time 수집 시각
 CFGL host 서버 기본 정보
+CFGL hadv 서버 Advanced config
 CFGL basic VM 기본 정보
 CFGL adv vm advanced config
 CFGL cat CAT
@@ -636,6 +637,10 @@ CFGL aff CPU affinity
 CFGL ref_esx 기준 시각 (ESX 호스트 조회)
 CFGL ref_guest 기준 시각 (게스트 조회)
 CFGL none (없음)
+SNAPK sched.mem.pin
+SNAPK sched.mem.prealloc
+SNAPH /Numa/LocalityWeightActionAffinity
+SNAPH /Cpu/HTWholeCoreThreshold
 LIST run 20261116-143000: 2 cases. Check them before they are registered in crontab.
 LIST      ${TC_HOST} = host name of the VM, ${TC_START} = start time (14 digits): the variables of tcgen
 LIST ---- ESX host esx01: 1 case
@@ -825,6 +830,45 @@ END 002
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+class SnapshotKeyTests(unittest.TestCase):
+    """구성 스냅샷이 읽을 키(v2.22, DEVELOPER.md 0절 D49, D50. 사용자 요청 2026-12-04 "haltkey 는 테스트실해명령기에서넣는 값 전부
+    체크", "명령생성기에 설정프로파일 의 호스트 대상 에 있는 설정도 읽고 ops 에전송하는 키로 추가하도록해줘"): 탭 3 의 모든 프로파일의
+    키가 plan 의 SNAPK(vmx 키), SNAPH(호스트 옵션) 줄로 들어간다. 케이스에서 쓰지 않는 프로파일도 들어간다."""
+
+    def test_keys_of_every_profile_go_into_the_plan(self):
+        prof = copy.deepcopy(PROF) + core.default_profiles() + [
+            {"name": "mine", "target": "VM", "text": "monitor_control.halt_in_monitor = TRUE\nmy.own.key = 1\nsched.vcpu0.affinity = 0\n"
+                                                     "numvcpus = 8\nbad line", "desc": ""},
+            {"name": "hmine", "target": "ESX", "text": "Numa.LocalityWeightActionAffinity = 1\n/Mem/ShareForceSalting = 0", "desc": ""}]
+        res = gen([case("c1", vms=[vm("esx01ev01", "job_a")])], prof=prof)
+        self.assertEqual(res["errors"], [])
+        lines = res["plan"].splitlines()
+        snapk = [x[6:] for x in lines if x.startswith("SNAPK ")]
+        snaph = [x[6:] for x in lines if x.startswith("SNAPH ")]
+        self.assertEqual(snapk, ["sched.mem.pin", "sched.mem.prealloc", "sched.mem.lpage.enable1GPage", "sched.mem.prealloc.pinnedMainMem",
+                                 "sched.swap.vmxSwapEnabled", "monitor_control.halt_in_monitor", "monitor.idleLoopSpinBeforeHalt",
+                                 "monitor.idleLoopMinSpinUS", "monitor_control.disable_pause_loop_exiting", "vpmc.enable",
+                                 "vmx.buildType", "vmx.log.keepOld", "my.own.key"],
+                         "적힌 순서, 대소문자 무시 한 번씩. VM 기본 정보(numvcpus, latencySensitivity)와 CPU affinity 키는 뺌")
+        self.assertEqual(snaph, ["/Numa/LocalityWeightActionAffinity", "/Cpu/HTWholeCoreThreshold", "/Mem/ShareForceSalting"])
+        self.assertNotIn("\nAV ", res["plan"], "케이스는 프로파일을 쓰지 않음: 쓰지 않는 프로파일도 스냅샷 키로 들어감")
+        self.assertNotIn("\nAH ", res["plan"])
+        self.assertLess(res["plan"].index("CFGL none"), res["plan"].index("SNAPK "))
+        self.assertIn("CFGL hadv 서버 Advanced config\n", res["plan"])
+
+    def test_bm_only_plan_has_no_snapshot_keys(self):
+        res = gen([case("b1", esx="", vms=[vm("bm01", "job_a")])])
+        self.assertEqual(res["errors"], [])
+        self.assertNotIn("SNAPK ", res["plan"], "ESX 호스트가 없는 진행은 ESX 에서 읽지 않음")
+        self.assertNotIn("SNAPH ", res["plan"])
+
+    def test_no_profiles(self):
+        res = gen([case("c1", vms=[vm("esx01ev01", "job_a")])], prof=[])
+        self.assertEqual(res["errors"], [])
+        self.assertNotIn("SNAPK ", res["plan"])
+        self.assertEqual(core.snapshot_keys([]), ([], []))
+
+
 class BmChainTests(unittest.TestCase):
     """BM 서버는 서버마다 진행 하나(v2.21. 사용자 요청 2026-12-04 "BM 테스트할때 BM 종료하려면 noesx 로해야되는거같은데 / BM
     여러개면어떻게됨??", "BM 서버마다나눠야지"). 진행 이름 = 서버 이름, 서버가 여럿인 케이스는 + 로 이은 이름. plan 에 BM 줄."""
@@ -926,7 +970,7 @@ class SettingsAndDataTests(unittest.TestCase):
         return snap
 
     def test_names_differ_from_v1(self):
-        self.assertEqual(core.VERSION, "2.21")
+        self.assertEqual(core.VERSION, "2.22")
         for k in self.keys:
             os.environ.pop(k, None)
         self.assertEqual(os.path.basename(core.default_data_dir()), "tcgen2_data")

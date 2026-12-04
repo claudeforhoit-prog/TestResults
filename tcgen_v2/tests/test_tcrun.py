@@ -43,6 +43,16 @@ def root(props, prefix):
     return dict((k, v) for k, v in props.items() if k.startswith(prefix))
 
 
+def group_items(rows, group):
+    """구성 스냅샷 csv 의 한 구간: 구간 이름 행의 둘째 칸(기준 시각)과 그 구간의 항목들."""
+    out, cur = [], None
+    for r in rows[1:]:
+        cur = r[0] or cur
+        if cur == group:
+            out.append(r[1])
+    return out
+
+
 def epoch(text):
     return dt.datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=fakeenv.KST).timestamp()
 
@@ -2797,8 +2807,15 @@ class SlowRegistrationTests(TcrunBase):
         # v2.20 (사용자 요청 2026-12-03 "명령생성기에도 포함"): ESX 호스트의 CPU 모델, 코어 수, Clock Speed
         self.assertEqual((t[("서버 기본 정보", "CPU Model")], t[("서버 기본 정보", "CPU Cores (total)")],
                           t[("서버 기본 정보", "CPU Clock Speed (MHz)")]), (["Intel(R) Xeon(R) 6748P"] * 2, ["32"] * 2, ["2700"] * 2))
-        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "서버 기본 정보", "VM 기본 정보", "vm advanced config", "CAT", "Guest OS",
-                                                       "CPU affinity"], "v2.17: CAT 상태는 vm advanced config 다음 구분")
+        self.assertEqual([r[0] for r in rows if r[0]], ["구분", "수집 시각", "서버 기본 정보", "서버 Advanced config", "VM 기본 정보",
+                                                       "vm advanced config", "CAT", "Guest OS", "CPU affinity"],
+                         "v2.17: CAT 상태는 vm advanced config 다음 구분. v2.22: 서버 Advanced config 는 서버 기본 정보 다음")
+        # v2.22 (0절 D50): 탭 3 의 모든 ESX 프로파일의 호스트 옵션. 케이스가 쓰지 않아도 읽고, 값은 VM 열마다 같음.
+        # 호스트에 없는 옵션(프로파일 nosuch)은 not read 이고 케이스의 옵션이 아니므로 WARN 이 아님
+        self.assertEqual(group_items(rows, "서버 Advanced config"),
+                         ["기준 시각 (ESX 호스트 조회)", "Numa.LocalityWeightActionAffinity", "Numa.NoSuchOption"])
+        self.assertEqual((t[("서버 Advanced config", "Numa.LocalityWeightActionAffinity")], t[("서버 Advanced config", "Numa.NoSuchOption")]),
+                         (["130", "130"], ["not read", "not read"]))
         self.assertEqual((t[("CAT", "L3 ways")], t[("CAT", "profile")]), (["15", "15"], ["none"] * 2),
                          "CAT 를 쓰지 않는 실행도 CAT 상태를 읽어 남긴다(사용자 요청 2026-11-23)")
         self.assertEqual(t[("VM 기본 정보", "기준 시각 (ESX 호스트 조회)")], [rows[1][2]] * 2)
@@ -3174,9 +3191,11 @@ class OpsTests(TcrunBase):
         self.assertEqual(self.fired(cron, "esx01ev01", "job.sh"), [epoch("2026-11-20 10:25:00")], "잡은 적은 시각에 시작")
 
     def test_sched_mem_pin_is_written_only_when_a_profile_sets_it(self):
-        """설정 프로파일이 다루지 않으면 sched.mem.pin 은 보내지 않는다(config_snapshot 이 보내던 11개 키와 같다)."""
+        """탭 3 의 어느 프로파일도 다루지 않으면 sched.mem.pin 은 보내지 않는다(config_snapshot 이 보내던 11개 키와 같다).
+        ESX 프로파일이 없으면 호스트 옵션도 기록하지 않는다."""
         e = self.e
         self.two_vms()
+        self.profiles = [p for p in self.profiles if p["name"] == "same"]
         c1 = case("q1", [vm("esx01ev01", "job_a")], seq_start="10:10")
         res, plan = self.gen([c1], **self.ops_settings())
         e.start_cron()
@@ -3187,6 +3206,45 @@ class OpsTests(TcrunBase):
         self.assertNotIn("sched.mem.pin", keys)
         self.assertEqual(root(self.ops.props.get("host-esx01.lab.local", {}), "Custom Configuration|Host|"), {},
                          "호스트 옵션이 없는 케이스는 호스트 객체에 호스트 옵션을 기록하지 않는다(CAT 상태는 v2.17 부터 기록)")
+
+    def test_keys_of_every_profile_are_written_even_when_the_case_uses_none(self):
+        """v2.22 (0절 D49, D50. 사용자 요청 2026-12-04 "haltkey 는 테스트실해명령기에서넣는 값 전부 체크", "명령생성기에 설정프로파일 의
+        호스트 대상 에 있는 설정도 읽고 ops 에전송하는 키로 추가하도록해줘"): 케이스가 프로파일을 쓰지 않아도 탭 3 의 모든 VM 프로파일의
+        vmx 키는 vm advanced config 행과 Custom Configuration|VM 으로, 모든 ESX 프로파일의 호스트 옵션은 서버 Advanced config 행과
+        Custom Configuration|Host 로 남긴다. 호스트에 없는 옵션은 csv 에 not read 로 적고 기록하지 않는다(경고 아님)."""
+        e = self.e
+        self.two_vms()
+        self.profiles.append({"name": "mine", "target": "VM", "desc": "",
+                              "text": "my.own.key = 1\nsched.vcpu0.affinity = 0\nmonitor_control.halt_in_monitor = TRUE"})
+        self.profiles.append({"name": "ht", "target": "ESX", "desc": "", "text": "Cpu.HTWholeCoreThreshold = 1"})
+        c1 = case("u1", [vm("esx01ev01", "job_a"), vm("esx01ev02", "job_a")], seq_start="10:10")
+        res, plan = self.gen([c1], **self.ops_settings())
+        self.assertNotIn("\nAV ", res["plan"])
+        self.assertNotIn("\nAH ", res["plan"])
+        e.start_cron()
+        rc, out = e.tcrun("run", plan, "esx01", timeout=600)
+        log = self.log()
+        self.assertEqual(rc, 0, self.ctx(out))
+        vmp = root(self.ops.props["vm-esx01ev01"], "Custom Configuration|VM|")
+        self.assertEqual(len(vmp), 13, sorted(vmp))
+        self.assertEqual((vmp["Custom Configuration|VM|sched.mem.pin"], vmp["Custom Configuration|VM|my.own.key"]), ("(없음)", "(없음)"),
+                         "쓰지 않는 프로파일 pin, mine 의 키도 기록(vmx 에 없으면 csv 와 같은 글)")
+        self.assertNotIn("Custom Configuration|VM|sched.vcpu0.affinity", vmp, "CPU affinity 키는 보내지 않음")
+        self.assertEqual(root(self.ops.props["host-esx01.lab.local"], "Custom Configuration|Host|"),
+                         {"Custom Configuration|Host|Numa.LocalityWeightActionAffinity": "130",
+                          "Custom Configuration|Host|Cpu.HTWholeCoreThreshold": "800"},
+                         "호스트에서 읽은 값. 없는 옵션(nosuch)은 기록하지 않음")
+        self.assertIn("config snapshot: VCF Operations: esx esx01: 2 host option(s) written (Custom Configuration|Host)", log)
+        self.assertNotIn("host option(s) of the case not read", log, "케이스의 옵션이 아니면 경고하지 않음")
+        raw, rows, t = self.snap("001", "u1")
+        self.assertEqual(group_items(rows, "서버 Advanced config"),
+                         ["기준 시각 (ESX 호스트 조회)", "Numa.LocalityWeightActionAffinity", "Numa.NoSuchOption", "Cpu.HTWholeCoreThreshold"])
+        self.assertEqual((t[("서버 Advanced config", "Cpu.HTWholeCoreThreshold")], t[("서버 Advanced config", "Numa.NoSuchOption")]),
+                         (["800", "800"], ["not read", "not read"]))
+        self.assertEqual((t[("vm advanced config", "my.own.key")], t[("vm advanced config", "monitor_control.halt_in_monitor")]),
+                         (["(없음)", "(없음)"], ["(없음)", "(없음)"]))
+        self.assertNotIn(("vm advanced config", "sched.vcpu0.affinity"), t)
+        self.assertNotIn(("vm advanced config", "numvcpus"), t, "VM 기본 정보의 키는 그 구간에만")
 
     def test_login_failure_is_a_warning_and_the_case_goes_on(self):
         e = self.e
